@@ -1221,6 +1221,49 @@ function startFresh() {
 }
 
 /* ============================================================
+   Back
+   ============================================================ */
+/* A phone's "back" swipe starts at the edge of the screen, just where a thumb may start dragging the map, and it used
+   to close the game. So the game keeps one step of browser history of its own: a back swipe lands on it, puts away
+   whatever is open, and otherwise does nothing. The next touch sets the step again; two swipes in a row still leave.
+   The step is only ever added straight after a touch, click or key press, because browsers skip steps a page adds by itself. */
+const BackStep = {
+  armed: false,
+  init() {
+    if (!window.history || typeof history.pushState !== 'function') return;
+    this.armed = !!(history.state && history.state.highkeep === 'step');      // a reload keeps the step it was on
+    // Only presses a browser counts as the player's own: a finger or pen lifting, a mouse button going down, an ordinary key.
+    document.addEventListener('pointerup', e => { if (e.pointerType !== 'mouse') this.arm(); }, true);
+    document.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse' && e.button === 0) this.arm(); }, true);
+    document.addEventListener('mousedown', e => { if (e.button === 0) this.arm(); }, true);
+    document.addEventListener('keydown', e => {
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && !/^(Escape|Tab|Shift|Control|Alt|AltGraph|Meta|OS|CapsLock|Fn)$/.test(e.key)) this.arm();
+    }, true);
+    window.addEventListener('popstate', e => this.back(e));
+  },
+  arm() {
+    if (this.armed || (navigator.userActivation && !navigator.userActivation.isActive)) return;
+    try { history.pushState({ highkeep: 'step' }, ''); this.armed = true; } catch (e) { /* this page cannot keep history */ }
+  },
+  back(e) {
+    this.armed = !!(e.state && e.state.highkeep === 'step');                  // going forward again lands on the step
+    if (!this.armed && S && putAway()) frame();
+  },
+};
+/* What a back swipe puts away, topmost first. False when nothing was open. */
+function putAway() {
+  const m = UI.modal;
+  if (m) {
+    if (m.type === 'welcome' || m.type === 'gone' || (UI.unborn && m.type === 'mode')) return false;   // these have to be answered
+    ACT.closeModal();
+    return true;
+  }
+  if (UI.phone && UI.sheet) { UI.sheet = null; return true; }
+  if (UI.view === 'world' && MapView.sel) { MapView.sel = null; return true; }
+  return false;
+}
+
+/* ============================================================
    Boot
    ============================================================ */
 function boot() {
@@ -1308,6 +1351,7 @@ function boot() {
       frame();
     }
   });
+  BackStep.init();
 
   let last = performance.now();
   setInterval(() => {

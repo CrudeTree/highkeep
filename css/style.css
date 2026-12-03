@@ -22,6 +22,7 @@
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
+html { overscroll-behavior: none; }   /* no pull-to-refresh and no browser swipe-to-go-back over the game */
 body { background: var(--bg); color: var(--text); font: 14px/1.45 var(--sans); overflow: hidden; }
 button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; padding: 0; }
 input { font: inherit; color: var(--text); }
