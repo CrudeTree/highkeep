@@ -1,4 +1,5 @@
-// Draws the Highkeep app icon (a rook on a brass tile) and writes assets/highkeep.ico.
+// Draws the Highkeep app icon (a rook on a brass tile) and writes assets/highkeep.ico, plus the pictures a phone
+// uses for the installed app (assets/icon-192.png, icon-512.png, icon-maskable-512.png, apple-touch-icon.png).
 // No dependencies:  node tools/make-icon.js [preview.png]
 const fs = require('fs');
 const path = require('path');
@@ -44,33 +45,35 @@ const C_INK = hex('#241b06'), C_INK_TOP = hex('#35280b');
 const WHITE = [255, 255, 255], BLACK = [0, 0, 0];
 
 // Colour of one sample point, or null where the icon is transparent. k scales the rook.
-function sample(x, y, k) {
-  if (!inRR(x, y, 10, 10, 236, 236, 54)) return null;
+// full: brass to every edge, for icons the phone itself cuts to shape.
+function sample(x, y, k, full) {
+  if (!full && !inRR(x, y, 10, 10, 236, 236, 54)) return null;
   const rx = 128 + (x - 128) / k, ry = 131 + (y - 131) / k;
   if (inRook(rx, ry)) return mix(C_INK_TOP, C_INK, clamp01((ry - 48) / 166));
-  if (!inRR(x, y, 17, 17, 222, 222, 47)) return C_EDGE;
+  if (!full && !inRR(x, y, 17, 17, 222, 222, 47)) return C_EDGE;
   const t = clamp01((0.3 * x + 0.7 * y - 20) / 216);
   let c = mix(C_HI, C_LO, t);
   c = mix(c, WHITE, 0.38 * Math.exp(-((x - 78) ** 2 + (y - 56) ** 2) / (2 * 62 * 62)));
-  if (!inRR(x, y, 21, 21, 214, 214, 43)) c = mix(c, WHITE, 0.32 * (1 - t));   // bevel
+  if (!full && !inRR(x, y, 21, 21, 214, 214, 43)) c = mix(c, WHITE, 0.32 * (1 - t));   // bevel
   let shade = 0;                                                               // drop shadow
   for (const d of [3, 6, 9]) if (inRook(rx, ry - d / k)) shade += 0.085;
   return shade ? mix(c, BLACK, shade) : c;
 }
 
-function render(N) {
+function render(N, o) {
+  o = o || {};
   const px = Buffer.alloc(N * N * 4);          // RGBA, straight alpha
-  const k = N <= 24 ? 1.12 : 1;                // a slightly bolder rook at tiny sizes
-  const step = 256 / N;
+  const k = o.k || (N <= 24 ? 1.12 : 1);       // a slightly bolder rook at tiny sizes
+  const ss = o.ss || SS, step = 256 / N;
   for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
     let r = 0, g = 0, b = 0, hits = 0;
-    for (let sj = 0; sj < SS; sj++) for (let si = 0; si < SS; si++) {
-      const c = sample((i + (si + 0.5) / SS) * step, (j + (sj + 0.5) / SS) * step, k);
+    for (let sj = 0; sj < ss; sj++) for (let si = 0; si < ss; si++) {
+      const c = sample((i + (si + 0.5) / ss) * step, (j + (sj + 0.5) / ss) * step, k, o.full);
       if (c) { r += c[0]; g += c[1]; b += c[2]; hits++; }
     }
-    const o = (j * N + i) * 4;
-    if (hits) { px[o] = Math.round(r / hits); px[o + 1] = Math.round(g / hits); px[o + 2] = Math.round(b / hits); }
-    px[o + 3] = Math.round(hits * 255 / (SS * SS));
+    const q = (j * N + i) * 4;
+    if (hits) { px[q] = Math.round(r / hits); px[q + 1] = Math.round(g / hits); px[q + 2] = Math.round(b / hits); }
+    px[q + 3] = Math.round(hits * 255 / (ss * ss));
   }
   return px;
 }
@@ -154,4 +157,10 @@ fs.writeFileSync(OUT, ico(rendered.map(r => ({
   size: r.size, data: r.size === 256 ? png(256, 256, r.rgba) : dib(r.size, r.rgba),
 }))));
 console.log(`Wrote ${OUT} (${fs.statSync(OUT).size} bytes, sizes ${SIZES.join(', ')})`);
+// The installed app. A maskable icon keeps the rook inside the middle four-fifths, where every phone's mask leaves it whole.
+for (const [name, N, o] of [['icon-192.png', 192, { ss: 4 }], ['icon-512.png', 512, { ss: 4 }], ['icon-maskable-512.png', 512, { full: true, k: 0.74, ss: 4 }], ['apple-touch-icon.png', 180, { full: true, k: 0.84, ss: 4 }]]) {
+  const file = path.join(path.dirname(OUT), name);
+  fs.writeFileSync(file, png(N, N, render(N, o)));
+  console.log(`Wrote ${file} (${fs.statSync(file).size} bytes)`);
+}
 if (process.argv[2]) { fs.writeFileSync(process.argv[2], sheet(rendered)); console.log(`Preview: ${process.argv[2]}`); }

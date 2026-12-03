@@ -1,0 +1,25 @@
+# Highkeep multiplayer service, for a copy of the game at /srv/highkeep.
+#   cp /srv/highkeep/server/highkeep.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now highkeep
+# After updating the code: systemctl restart highkeep
+
+[Unit]
+Description=Highkeep multiplayer service
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /srv/highkeep/server/highkeep_server.py --port 8791 --data /var/lib/highkeep
+DynamicUser=yes
+StateDirectory=highkeep
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+MemoryMax=256M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

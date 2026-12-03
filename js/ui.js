@@ -104,7 +104,7 @@ function troopChips(t) {
   return ks.map(u => `<span class="chip" title="${nameOf(u)}">${iconOf(u)}${fmt(t[u])}</span>`).join('');
 }
 const rewardChips = r => chips(r) + (r.troops ? troopChips(r.troops) : '');
-const statLine = d => `<span title="Attack">${sym('sword')}${d.atk}</span><span title="Defence">${sym('shield')}${d.def}</span><span title="Health">${sym('heart')}${d.hp}</span><span title="Speed, in leagues per minute">${sym('speed')}${d.speed}</span><span title="Carrying capacity">${sym('carry')}${d.carry}</span>`;
+const statLine = d => `<span title="Attack">${sym('sword')}${d.atk}</span><span title="Defence">${sym('shield')}${d.def}</span><span title="Health">${sym('heart')}${d.hp}</span><span title="Speed, in leagues per minute">${sym('speed')}${+(d.speed / SLOW).toFixed(1)}</span><span title="Carrying capacity">${sym('carry')}${d.carry}</span>`;
 const lockNote = text => `<span class="warn">${sym('lock')}${text}</span>`;
 function qItem(icon, label, start, end, cls, sub) {
   return `<div class="q ${cls || ''}"><div class="q-top"><span class="q-l">${icon}<span>${label}</span></span><b data-end="${end}"></b></div>${sub ? `<div class="q-sub">${sub}</div>` : ''}<div class="bar"><i data-p0="${start}" data-p1="${end}"></i></div></div>`;
@@ -148,20 +148,30 @@ function updateTop() {
   $('#rr-pop').textContent = `of ${f(popCap())}`;
   $('#cityLabel').textContent = `${S.city.name} · ${S.player.name}${S.title ? ', ' + S.title : ''}`;
   setHTML($('#powerPill'), `${ico('i_power')}<span>${fmt(power())}</span>`);
-  const tr = $('#truce'), on = S.time < S.truceUntil;
-  tr.classList.toggle('hidden', !on);
+  const tr = $('#truce'), on = S.time < S.truceUntil, guard = S.mp ? Net.shield - Net.now() : 0;   // the lords' truce first, then the one between players
+  tr.classList.toggle('hidden', !on && guard <= 0);
   if (on) setHTML(tr, `${ico('i_truce')}<span><span class="t-w">Truce </span><b data-end="${S.truceUntil}"></b></span>`);
+  else if (guard > 0) setHTML(tr, `${ico('i_truce')}<span><span class="t-w">Shield </span><b>${fmtTime(guard)}</b></span>`);
+  tr.title = on ? 'While the truce lasts, no lord may attack you. Attacking another lord\'s city ends it early.' : 'No other player may march on you while this lasts. Marching on another player ends it early.';
+  document.body.classList.toggle('mp', !!S.mp);
+  const np = $('#netPill');
+  np.classList.toggle('hidden', !S.mp);
+  if (S.mp) {
+    np.classList.toggle('lost', Net.state === 'lost');
+    setHTML(np, `<i class="dot"></i><span>${esc(S.mp.name)}</span><small>${Net.state === 'lost' ? 'reconnecting…' : Net.state === 'on' ? `${Net.players.filter(p => p.online).length + 1} here` : 'joining…'}</small>`);
+  }
   for (const b of $$('#speed button')) b.classList.toggle('on', +b.dataset.v === S.speed);
 }
+const incoming = () => S.marches.filter(m => m.kind === 'raid' && raidVisible(m)).concat(Net.ghosts());
 function renderNav() {
   const unread = S.reports.filter(r => !r.read).length;
-  const raid = S.marches.some(m => m.kind === 'raid' && raidVisible(m));
+  const raid = incoming().length > 0;
   const items = [['city', 'keep', 'City'], ['world', 'i_map', 'World'], ['army', 'i_weapons', 'Army'], ['alliance', 'i_armor', 'Alliance'], ['reports', 'i_scroll', 'Reports'], ['ranks', 'i_power', 'Ranks']];
   const sheet = UI.phone ? UI.sheet : null;
   let h = items.map(([v, art, label]) =>
     `<button class="nav-btn ${!sheet && UI.view === v ? 'on' : ''} ${v === 'world' && raid ? 'alarm' : ''}" data-act="nav" data-view="${v}"><span class="n-ico">${pic(art)}</span><span class="n-lbl">${label}</span>${v === 'reports' && unread ? `<span class="badge">${unread}</span>` : ''}</button>`).join('');
   if (UI.phone) {                                     // the two panels that stand beside the scene on a wide screen
-    const due = S.marches.filter(m => m.kind === 'raid' && raidVisible(m)).length + S.envoys.length + (S.quest.ready ? 1 : 0);
+    const due = incoming().length + S.envoys.length + (S.quest.ready ? 1 : 0);
     h += `<button class="nav-btn ${sheet === 'side' ? 'on' : ''}" data-act="sheet" data-s="side"><span class="n-ico">${pic('i_hammer')}</span><span class="n-lbl">Tasks</span>${due ? `<span class="badge">${due}</span>` : ''}</button>`
       + `<button class="nav-btn ${sheet === 'chat' ? 'on' : ''}" data-act="sheet" data-s="chat"><span class="n-ico">${pic('i_pop')}</span><span class="n-lbl">Chat</span></button>`;
   }
@@ -169,7 +179,7 @@ function renderNav() {
 }
 /* Phones: the one thing that most needs the player, in a line under the top bar. Touching it opens the task list. */
 function renderMini() {
-  const raids = S.marches.filter(m => m.kind === 'raid' && raidVisible(m)).sort((a, b) => a.end - b.end);
+  const raids = incoming().sort((a, b) => a.end - b.end);
   const G = S.league, q = QUESTS[S.quest.idx];
   let cls = '', act = 'data-act="sheet" data-s="side" data-open="1"', main;
   if (raids.length) { cls = 'alert'; main = `${ico('army_red')}<span>Incoming attack</span><b data-end="${raids[0].end}"></b>`; }
@@ -193,13 +203,12 @@ function renderMini() {
 function renderSide() {
   let h = '';
   const wt = bLevel('watchtower');
-  for (const m of S.marches) {
-    if (m.kind !== 'raid' || !raidVisible(m)) continue;
-    const l = lordById(m.who);
+  for (const m of incoming()) {
+    const l = m.pvp ? null : lordById(m.who), count = m.pvp ? m.n : countTroops(m.troops);
     let detail = 'An unknown host is at your gates!';
-    if (wt >= 1) detail = `${esc(lordTag(l))} marches from ${esc(l.city)}.`;
-    if (wt >= 5) detail += `<div class="chips">${troopChips(m.troops)}</div>`;
-    else if (wt >= 3) detail += ` About ${fmt(Math.max(10, Math.round(countTroops(m.troops) / 10) * 10))} troops.`;
+    if (wt >= 1) detail = m.pvp ? `${esc(m.name)}, another player, marches from ${esc(m.city)}.` : `${esc(lordTag(l))} marches from ${esc(l.city)}.`;
+    if (wt >= 5 && !m.pvp) detail += `<div class="chips">${troopChips(m.troops)}</div>`;
+    else if (wt >= 3) detail += ` About ${fmt(Math.max(10, Math.round(count / 10) * 10))} troops.`;
     h += `<div class="card alert"><div class="q-top"><span class="q-l">${ico('army_red')}<span>Incoming attack</span></span><b data-end="${m.end}"></b></div><div class="q-sub">${detail}</div><div class="bar red"><i data-p0="${m.start}" data-p1="${m.end}"></i></div></div>`;
   }
   const G = S.league;
@@ -364,13 +373,14 @@ function renderReports() {
 function renderRanks() {
   const rows = S.lords.map(l => ({ l, name: l.name, city: l.city, al: l.al, p: lordPower(l), me: false }));
   rows.push({ name: S.player.name, city: S.city.name, al: S.player.al, p: power(), me: true });
+  for (const p of humans()) rows.push({ name: p.name, city: p.city, al: null, p: p.power, human: p });
   rows.sort((a, b) => b.p - a.p);
   const als = S.alliances.map(a => ({ a, p: alPower(a.id), n: alCount(a.id) })).sort((x, y) => y.p - x.p);
   const tag = id => { const a = id && alById(id); return a ? `<span style="color:${a.color}">[${esc(a.tag)}]</span>` : '<span class="muted">—</span>'; };
   const place = i => `<span class="rk ${i < 3 ? 'rk' + (i + 1) : ''}">${i + 1}</span>`;
   let h = `<div class="page"><div class="page-h"><h2>Rankings</h2><p class="muted">Power counts your buildings, studies, walls and every soldier under your banner. ${inTouch('Click')} a lord to speak with them.</p></div><div class="two">
     <div><h3>Lords</h3><table class="tbl"><thead><tr><th>#</th><th>Lord</th>${UI.phone ? '' : '<th>City</th>'}<th>Banner</th><th class="r">Power</th></tr></thead><tbody>`;
-  rows.forEach((r, i) => { h += `<tr class="${r.me ? 'me' : ''}"><td>${place(i)}</td><td>${r.l ? lordLink(r.l) : `<b>${esc(r.name)}</b>`}${UI.phone ? `<small class="sub">${esc(r.city)}</small>` : ''}</td>${UI.phone ? '' : `<td>${esc(r.city)}</td>`}<td>${tag(r.al)}</td><td class="r">${fmt(r.p)}</td></tr>`; });
+  rows.forEach((r, i) => { h += `<tr class="${r.me ? 'me' : ''}"><td>${place(i)}</td><td>${r.l ? lordLink(r.l) : r.human ? `<button class="lnk" data-act="showHuman" data-pid="${r.human.pid}" title="Show ${esc(r.name)} on the map"><i class="hdot" style="background:${r.human.color}"></i>${esc(r.name)}</button>` : `<b>${esc(r.name)}</b>`}${UI.phone ? `<small class="sub">${esc(r.city)}</small>` : ''}</td>${UI.phone ? '' : `<td>${esc(r.city)}</td>`}<td>${r.human ? '<span class="tagc">Player</span>' : S.mp && r.me && !r.al ? '<span class="tagc good">You</span>' : tag(r.al)}</td><td class="r">${fmt(r.p)}</td></tr>`; });
   h += `</tbody></table></div><div><h3>Alliances</h3><table class="tbl"><thead><tr><th>#</th><th>Alliance</th><th>Lords</th><th class="r">Power</th></tr></thead><tbody>`;
   als.forEach((x, i) => { h += `<tr class="${S.player.al === x.a.id ? 'me' : ''}"><td>${place(i)}</td><td><b style="color:${x.a.color}">[${esc(x.a.tag)}]</b> ${esc(x.a.name)}</td><td>${x.n}</td><td class="r">${fmt(x.p)}</td></tr>`; });
   return h + '</tbody></table></div></div></div>';
@@ -463,11 +473,24 @@ function intelBlock(t, rumour) {
   return `<div class="intel"><label>Scouted <span data-ago="${i.time}"></span></label><div class="chips">${troopChips(i.troops)}${defenceChips(i)}</div>${i.res ? `<div class="chips">${chips(i.res) || '<span class="muted">empty stores</span>'}</div>` : ''}</div>
     <div class="ti-row"><span>Their strength</span><b>${fmt(armyPower(i.troops))}</b></div>${mine}`;
 }
+/* Another player's city. */
+function humanTile(p, head, acts, s) {
+  const t = tileAt(s.x, s.y), guard = p.shield - Net.now();
+  let h = head('t_city' + cityTier(p.keep), esc(p.city), `<span style="color:${p.color}">${esc(p.name)}</span> · another player`)
+    + `<div class="ti-row"><span>Power</span><b>${fmt(p.power)}</b></div><div class="ti-row"><span>Keep</span><b>Level ${p.keep}${p.wall ? ` · walls ${p.wall}` : ''}</b></div>`
+    + `<div class="ti-row"><span>Last seen</span><b class="${p.online ? 'good' : ''}">${p.online ? 'Here now' : fmtAgo(p.ago)}</b></div>`;
+  if (guard > 0) h += `<div class="ti-row"><span>Truce</span><b>${fmtTime(guard)} left</b></div><p class="muted">Nobody may march on a city under truce. You can still scout it.</p>`;
+  h += intelBlock(t, p.power);
+  h += guard > 0 ? `<div class="ti-acts"><button class="btn sm ghost" data-act="dispatch" data-kind="scout" data-x="${s.x}" data-y="${s.y}">${ico('u_scout')}Scout</button></div>` : acts('Attack');
+  h += `<div class="ti-gift"><span class="muted">Send supplies</span>${['food', 'wood', 'stone', 'iron'].map(r => `<button class="btn sm ghost ${S.res[r] >= 500 ? '' : 'disabled'}" data-act="hGift" data-pid="${p.pid}" data-res="${r}" title="Send 500 ${RES_INFO[r].name.toLowerCase()}">${resIco(r)}500</button>`).join('')}</div>`;
+  return h;
+}
 function renderTileInfo() {
   const s = MapView.sel;
   if (!s) return UI.phone ? '<div class="ti hint"><p class="muted">Drag to move, pinch to zoom. Touch any tile to see what is there.</p></div>'
     : '<div class="ti"><b class="ti-t">World map</b><p class="muted">Drag to pan, scroll to zoom. Click any tile to see what is there.</p></div>';
   const t = tileAt(s.x, s.y), d = distHome(s.x, s.y);
+  if (!t) { MapView.sel = null; return renderTileInfo(); }
   const head = (art, title, sub) => `<button class="ti-x" data-act="tileClose" title="Close">✕</button><div class="ti-h">${UI.phone ? stand(art, 76, 60) : stand(art, 96, 76)}<div><b>${title}</b><small>${sub}</small><small>(${s.x}, ${s.y})${d ? ` · ${d.toFixed(1)} leagues away` : ''}</small></div></div>`;
   const acts = label => `<div class="ti-acts"><button class="btn sm ghost" data-act="dispatch" data-kind="scout" data-x="${s.x}" data-y="${s.y}">${ico('u_scout')}Scout</button><button class="btn sm" data-act="dispatch" data-kind="attack" data-x="${s.x}" data-y="${s.y}">${ico('i_weapons')}${label}</button></div>`;
   let h;
@@ -475,6 +498,10 @@ function renderTileInfo() {
     h = head('t_home' + cityTier(bLevel('keep')), esc(S.city.name), 'Your city') + '<div class="ti-acts"><button class="btn sm" data-act="nav" data-view="city">Enter city</button></div>';
   } else if (t.t === 'plain') {
     h = head('t_plain3', 'Open grassland', 'Nothing of note');
+  } else if (t.t === 'seat' && !humanAt(t)) {
+    h = head('t_plain3', 'Open ground', 'A fine site for a city') + `<p class="muted">${S.mp ? 'Nobody has settled here yet. The next lord to join this server may raise a keep on it.' : 'Good water, firm ground and nobody on it.'}</p>`;
+  } else if (t.t === 'seat') {
+    h = humanTile(humanAt(t), head, acts, s);
   } else if (t.t === 'camp') {
     h = t.respawnAt
       ? head('t_ruin', 'Burned camp', `Level ${t.lvl}`) + `<p class="muted">Raiders will drift back in <b data-end="${t.respawnAt}"></b>.</p>`
@@ -492,10 +519,12 @@ function renderTileInfo() {
     if (t.owner === 'player') {
       h = head('t_' + t.t, L.name, `Level ${t.lvl} · yours`) + `<p>Gives your city +${bonus}% ${res} production.</p><div class="ti-acts"><button class="btn sm ghost" data-act="abandon" data-x="${s.x}" data-y="${s.y}">Abandon</button></div>`;
     } else {
-      const o = t.owner && lordById(t.owner);
-      h = head('t_' + t.t, L.name, `Level ${t.lvl} · ${o ? 'held by ' + esc(o.name) : 'unclaimed'}`)
+      const hp = t.owner && t.owner[0] === 'H' ? humans().find(p => 'H:' + p.pid === t.owner) || { name: 'another player', color: '#ffffff' } : null;
+      const o = !hp && t.owner && lordById(t.owner), wait = hp && S.mp ? Net.landWait(tIdx(s.x, s.y)) : 0;
+      h = head('t_' + t.t, L.name, `Level ${t.lvl} · ${hp ? `held by <span style="color:${hp.color}">${esc(hp.name)}</span>` : o ? 'held by ' + esc(o.name) : 'unclaimed'}`)
         + `<p class="muted">Conquer it for +${bonus}% ${res} production. You hold ${S.landIdx.length} of ${bLevel('keep')} lands your Keep allows.</p>`
-        + (t.respawnAt ? '<p class="muted">Its defenders are scattered for now.</p>' : intelBlock(t, armyPower(campTroops(t.lvl, 0.6)))) + acts('Conquer');
+        + (hp ? `<p class="muted">${wait ? `Their flag went up a little while ago. It cannot be torn down for another ${wait} min.` : 'Another player holds it, with nothing there but their flag. Take it, and they will be told who did.'}</p>${wait ? '' : acts('Conquer')}`
+          : (t.respawnAt ? '<p class="muted">Its defenders are scattered for now.</p>' : intelBlock(t, armyPower(campTroops(t.lvl, 0.6)))) + acts('Conquer'));
     }
   }
   return `<div class="ti">${h}</div>`;
@@ -622,7 +651,7 @@ function announceEnvoys() {
   if (!UI.modal && !(at && (at.tagName === 'INPUT' || at.tagName === 'TEXTAREA'))) { UI.heard[e.id] = true; UI.modal = { type: 'envoy', id: e.id }; return; }
   if (!UI.told[e.id]) { UI.told[e.id] = true; toast(`📜 An envoy from ${lordById(e.lord).name} is at your gate.`, ''); }   // busy: say so, and let them wait
 }
-const hearing = () => !!UI.modal && (UI.modal.type === 'welcome' || UI.modal.type === 'envoy');   // the world waits while these are open
+const hearing = () => UI.unborn || (!!UI.modal && (UI.modal.type === 'welcome' || UI.modal.type === 'envoy'));   // the world waits while these are open
 
 /* ============================================================
    Modals
@@ -762,7 +791,7 @@ function buildingPanel(b) {
     case 'muster': return `<div class="stat-row"><div class="stat"><label>Marches</label><b>${playerMarches().length}/${marchLimit()}</b></div><div class="stat"><label>Per march</label><b>${fmt(marchCap(b.level))}</b></div><div class="stat"><label>Troops at home</label><b>${fmt(countTroops(S.troops))}</b></div></div><button class="btn wide" data-act="nav" data-view="world">Open the World map</button>`;
     case 'embassy': return `<div class="stat-row"><div class="stat"><label>Alliance</label><b>${playerAl() ? esc(playerAl().name) : 'None'}</b></div><div class="stat"><label>Allied garrisons</label><b>${S.garrison.length}/${Math.min(5, b.level)}</b></div></div><button class="btn wide" data-act="nav" data-view="alliance">Open the Alliance screen</button>`;
     case 'watchtower': {
-      const raids = S.marches.filter(m => m.kind === 'raid');
+      const raids = S.marches.filter(m => m.kind === 'raid').concat(Net.ghosts());
       return raids.length ? `<div class="notice bad">${raids.length} hostile arm${raids.length > 1 ? 'ies are' : 'y is'} on the road to you. ${UI.phone ? 'Details are under Tasks.' : 'Details are in the panel on the right.'}</div>` : '<div class="notice">The roads are quiet. No armies are marching on you.</div>';
     }
     case 'dwelling': return `<div class="stat-row"><div class="stat"><label>Idle people</label><b>${fmt(S.pop)} / ${fmt(popCap())}</b></div><div class="stat"><label>Taxes</label><b>+${fmt(rates().gold)}/min</b></div></div>`;
@@ -792,6 +821,7 @@ function tileName(x, y) {
   const t = tileAt(x, y);
   if (t.t === 'camp') return `Raider Camp (Lv ${t.lvl})`;
   if (t.t === 'city') { const l = lordById(t.lord); return `${l.city} — ${l.name}`; }
+  if (t.t === 'seat' && humanAt(t)) { const p = humanAt(t); return `${p.city} — ${p.name}`; }
   if (LANDS[t.t]) return `${LANDS[t.t].name} (Lv ${t.lvl})`;
   return 'this place';
 }
@@ -853,31 +883,95 @@ function modalFound() {
     <label>Tag (2–4 letters)<input id="al-tag" data-sel="al-tag" maxlength="4" autocomplete="off" placeholder="AMB" value="${esc(UI.sel['al-tag'] || '')}"></label></div>
     <div class="m-foot"><span class="grow"></span><button class="btn ${S.res.gold >= FOUND_COST ? '' : 'disabled'}" data-act="found">Raise the banner</button></div>`;
 }
+/* Solo, or a server shared with other people. */
+function modalMode() {
+  const mp = S.mp;
+  let solo = false;
+  try { solo = !!localStorage.getItem(SOLO_KEY); } catch (e) { /* storage unavailable */ }
+  return `<div class="welcome modes"><h1>${TITLE}</h1>
+    <p class="lead">${UI.unborn ? 'Build a walled city, raise an army, and deal with the lords around you. How would you like to play?' : mp ? `You are playing on the server <b>${esc(mp.name)}</b>.` : 'You are playing your solo game.'}</p>
+    <div class="mode-pick">
+      <button class="mode-card ${!mp && !UI.unborn ? 'on' : ''}" data-act="modeSolo"><span class="mc-art">${stand('keep', 120, 96)}</span><b>Solo</b><span>An island of your own, and fifty-six computer lords to befriend or break. Pause whenever you like.</span><em>${UI.unborn ? 'Play solo' : mp ? (solo ? 'Back to your solo game' : 'Start a solo game') : 'Carry on'}</em></button>
+      <button class="mode-card ${mp ? 'on' : ''}" data-act="modeMulti"><span class="mc-art">${stand('t_city3', 120, 96)}</span><b>Multiplayer server</b><span>One island shared by up to ten players, with all the computer lords as well. Make a server, or join one.</span><em>${mp ? 'See the servers' : 'Browse servers'}</em></button>
+    </div>
+    <p class="muted mode-note">Every game is kept in this browser: your solo game, and your city on each server you join, stay as you left them.</p></div>`;
+}
+function svWho() {
+  const lord = cleanName(UI.sel['sv-lord']).slice(0, 20).trim(), city = cleanName(UI.sel['sv-city']).slice(0, 20).trim();
+  if (lord.length < 2 || city.length < 2) { toast('Give your name and your city\'s name first: letters, digits, spaces, \' and - only.', 'bad'); return null; }
+  return [lord, city];
+}
+function modalServers() {
+  const mine = {}, cur = S.mp ? S.mp.id : '';
+  for (const s of Net.joined()) mine[s.id] = s;
+  let h = `<div class="m-head"><div class="m-icon">${pic('i_map')}</div><div><h2>Multiplayer servers</h2><p class="muted">A server is one island shared by up to ten players. Make your own for friends, or join one below.</p></div></div>
+    <div class="form"><label>Your name<input id="sv-lord" data-sel="sv-lord" maxlength="20" autocomplete="off" placeholder="Pick a name" value="${esc(UI.sel['sv-lord'] || '')}"></label>
+    <label>Your city<input id="sv-city" data-sel="sv-city" maxlength="20" autocomplete="off" value="${esc(UI.sel['sv-city'] || '')}"></label></div>
+    <h3>Servers${Net.listBusy ? ' <span class="muted">· looking…</span>' : ''}</h3>`;
+  if (Net.listErr) h += `<div class="notice bad"><b>${esc(Net.listErr)}</b><br>Multiplayer needs its game service to be running. Solo play works as always.</div>`;
+  else if (!Net.list) h += '<div class="notice">Looking for servers…</div>';
+  else if (!Net.list.length) h += '<div class="notice">Nobody has made a server yet. Make the first one below.</div>';
+  else {
+    h += '<div class="rows">';
+    for (const s of Net.list) {
+      const here = s.id === cur, back = mine[s.id], key = 'sv-code-' + s.id;
+      const act = here ? '<span class="tagc good">You are here</span>'
+        : back ? `<button class="btn sm" data-act="svResume" data-id="${s.id}">Carry on</button>`
+          : s.players >= s.max ? '<span class="tagc">Full</span>'
+            : `${s.locked ? `<input class="sv-code" id="${key}" data-sel="${key}" maxlength="24" autocomplete="off" placeholder="Join code" value="${esc(UI.sel[key] || '')}">` : ''}<button class="btn sm ${Net.joinBusy ? 'disabled' : ''}" data-act="svJoin" data-id="${s.id}">Join</button>`;
+      h += `<div class="row sv"><div class="u-main"><b>${esc(s.name)}</b>${s.locked ? ` <span class="muted" title="Needs a join code">${sym('lock')}</span>` : ''}<div class="u-desc">${s.players} of ${s.max} players${s.online ? ` · ${s.online} here now` : ''}${back && !here ? ` · your city: ${esc(back.city)}` : ''}</div></div><div class="u-act">${act}</div></div>`;
+    }
+    h += '</div>';
+  }
+  h += `<h3>Make a server</h3><div class="form"><label>Server name<input id="sv-name" data-sel="sv-name" maxlength="24" autocomplete="off" placeholder="e.g. The Long Table" value="${esc(UI.sel['sv-name'] || '')}"></label>
+    <label>Join code (optional)<input id="sv-new-code" data-sel="sv-new-code" maxlength="24" autocomplete="off" placeholder="Leave empty and anyone may join" value="${esc(UI.sel['sv-new-code'] || '')}"></label></div>
+    <div class="m-foot"><button class="btn ghost" data-act="modeOpen">Back</button><button class="btn ghost ${Net.listBusy ? 'disabled' : ''}" data-act="svRefresh">Refresh</button><span class="grow"></span><button class="btn ${Net.joinBusy || Net.listErr ? 'disabled' : ''}" data-act="svCreate">${Net.joinBusy ? 'One moment…' : 'Make server'}</button></div>`;
+  return h;
+}
+function modalGone(m) {
+  return `<div class="m-head"><div class="m-icon">${pic('t_ruin')}</div><div><h2>${esc(m.name)} is gone</h2><p>${esc(m.text)}</p></div></div><div class="m-foot"><span class="grow"></span><button class="btn" data-act="goneOk">Back to the start</button></div>`;
+}
 function modalWelcome() {
   return `<div class="welcome"><h1>${TITLE}</h1>
     <p class="lead">You have been granted a small holding on the marches: a keep, a patch of farmland and a handful of nervous peasants. Build it into a walled city, raise an army, and choose which banners to stand beside.</p>
     <div class="form"><label>Your name<input id="w-lord" data-sel="w-lord" maxlength="20" autocomplete="off" value="${esc(UI.sel['w-lord'] || '')}"></label>
     <label>Your city<input id="w-city" data-sel="w-city" maxlength="20" autocomplete="off" value="${esc(UI.sel['w-city'] || '')}"></label></div>
-    <ul class="tips"><li>Follow the <b>quest</b> ${UI.phone ? 'at the top' : 'on the right'} — it walks you through everything.</li>${UI.phone ? '<li><b>Drag</b> to look around your city and <b>pinch</b> to zoom. The field plots lie outside the walls, to either side.</li>' : ''}<li>A <b>truce</b> shields you for the first eight minutes. After that, rival lords will test your walls.</li><li>The other lords will send <b>envoys</b>. How you answer them decides who stands with you later.</li>${TESTING ? '<li>Testing copy: use <b>3×</b> and <b>10×</b> at the top to speed time up.</li>' : '<li>The game saves itself in this browser. Come back to the same link on the same device to carry on.</li>'}</ul>
-    <button class="btn wide big" data-act="begin">Raise the banner</button></div>`;
+    <ul class="tips"><li>Follow the <b>quest</b> ${UI.phone ? 'at the top' : 'on the right'} — it walks you through everything.</li>${UI.phone ? '<li><b>Drag</b> to look around your city and <b>pinch</b> to zoom. The field plots lie outside the walls, to either side.</li>' : ''}<li>A <b>truce</b> shields you for the first ${Math.round(TRUCE_MS / 60000)} minutes. After that, rival lords will test your walls.</li><li>The other lords will send <b>envoys</b>. How you answer them decides who stands with you later.</li>${TESTING ? '<li>Testing copy: use <b>3×</b> and <b>10×</b> at the top to speed time up.</li>' : '<li>The game saves itself in this browser. Come back to the same link on the same device to carry on.</li>'}</ul>
+    <button class="btn wide big" data-act="begin">Raise the banner</button>
+    <button class="lnk mode-back" data-act="modeOpen">‹ Solo or multiplayer</button></div>`;
 }
 function modalHelp() {
   return inTouch(`<div class="m-head"><div class="m-icon">${pic('i_scroll')}</div><div><h2>How to play</h2><p class="muted">A short guide to ruling a march-land holding.</p></div></div><div class="help">
     <h3>${ico('keep')} City</h3><p>Click an empty plot to build, or a building to upgrade it. Two builders work at once. Nothing can be higher level than your <b>Keep</b>. Farms, lumber camps, quarries and mines in the fields outside the walls feed everything else; <b>Dwellings</b> give you people, who pay gold and become soldiers. Scroll to look closer, and drag to move around.</p>
     <h3>${ico('i_weapons')} Army</h3><p>Train troops in the <b>Barracks</b>, <b>Stable</b> and <b>Siege Yard</b>. Pikes beat cavalry, cavalry beats bowmen, bowmen punish foot troops. Troops at home defend the city; all of them eat food every minute.</p>
-    <h3>${ico('i_map')} World</h3><p>With a <b>Muster Field</b> you can march. Click a tile on the World map to <b>scout</b> it with Outriders or <b>attack</b> it. Raider camps ${ico('t_camp')} give plunder, wild lands give a lasting production bonus, and other lords' cities ${ico('t_city1')} hold the richest stores — behind walls.</p>
+    <h3>${ico('i_map')} World</h3><p>With a <b>Muster Field</b> you can march. Click a tile on the World map to <b>scout</b> it with Outriders or <b>attack</b> it. Raider camps ${ico('t_camp')} give plunder, wild lands give a lasting production bonus, and other lords' cities ${ico('t_city1')} hold the richest stores — behind walls. The further a place lies, the longer the road: the march time is shown before you send anyone. The <b>small map</b> in the corner shows the whole island — your city and every land flying your flag in gold. Click it to look there.</p>
     <h3>${ico('gate')} Defence</h3><p>Click <b>Raise walls</b> in front of your town — later, the gate itself — to build <b>Walls</b>, then fill them with spike pits, abatis and arrow towers. A <b>Watchtower</b> warns you of armies marching on you. When the truce ends, lords will come.</p>
     <h3>${ico('i_armor')} Alliances</h3><p>Build an <b>Envoy Hall</b>, then join an alliance or found your own. Allies will not attack you, can send <b>reinforcements</b> and <b>supplies</b>, and their leader decides wars and pacts. Lead your own and you make those calls yourself.</p>
     <h3>${ico('i_scroll')} Lords and envoys</h3><p>Every lord has a temperament and a memory. They send <b>envoys</b> to ask for supplies, call for help, offer trades and wars, demand tribute or invite you to their banner — and they remember what you answer. An unanswered envoy rides home insulted. Click any lord's name, or <b>Speak with</b> on their city, to see what they think of you and to send gifts, ask for supplies or demand tribute. Talk in the World chat too: ask for iron, or for an alliance, and somebody may answer.</p>
     <h3>${ico('army_red')} The League</h3><p>Grow strong enough and the lords you have not befriended band together as the <b>League of the Marches</b>. Its hosts come several at a time and each wave is stronger than the last. Wear down its <b>resolve</b>: break hosts at your walls, sack League cities, win its lords over with gifts or gold. Friends made early are lords who will not march.</p>
-    <h3>${sym('clock')} Time</h3><p>${TESTING ? 'Use the pause, 1×, 3× and 10× buttons at the top.' : 'Use the pause button at the top if you need a moment.'} The game saves itself in this browser, and the world stands still while the page is closed. Leave the page open in a tab and your builders keep working.</p></div>`);
+    <h3>${ico('t_city2')} Solo and multiplayer</h3><p>From the <b>menu</b> you can go between your <b>solo</b> game and a <b>multiplayer server</b>: one island shared by up to ten players. Make a server for your friends (give it a join code to keep it private) or join one from the list. Other players' cities, and the lands they hold, show in their own colour on the map and the small map. You can scout them, march on them, take their wild lands, send them supplies, and talk to them in the World chat. A new city, and one that has just been sacked, is under a truce from other players for half an hour. The computer lords around you are your own: each player deals with them separately.</p>
+    <h3>${sym('clock')} Time</h3><p>${S.mp ? 'On a server the clock cannot be paused.' : TESTING ? 'Use the pause, 1×, 3× and 10× buttons at the top.' : 'Use the pause button at the top if you need a moment.'} The game saves itself in this browser, and ${S.mp ? 'your own city stands still while the page is closed — though other players can still march on it.' : 'the world stands still while the page is closed.'} Leave the page open in a tab and your builders keep working.</p><p>On a phone you can keep Highkeep on your home screen like any other app: choose <b>Install app</b> in the browser menu (on an iPhone: <b>Share</b>, then <b>Add to Home Screen</b>).</p></div>`);
+}
+/* Installing the game as an app. Chrome and Edge offer it themselves; on an iPhone it is Share, then Add to Home Screen. */
+window.addEventListener('beforeinstallprompt', e => { UI.installEvt = e; });
+window.addEventListener('appinstalled', () => { UI.installEvt = null; toast('Highkeep is installed. You will find it with your other apps.', 'good'); });
+const standalone = () => !!((window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone);
+const appleTouch = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function installRow() {
+  if (standalone()) return '';
+  if (UI.installEvt) return `<button class="btn wide ghost" data-act="install">${ico('keep')}Install Highkeep as an app</button>`;
+  if (appleTouch()) return '<p class="muted menu-note">To keep Highkeep on your home screen like an app: tap <b>Share</b>, then <b>Add to Home Screen</b>.</p>';
+  return '';
 }
 function modalMenu() {
-  return `<div class="m-head"><div class="m-icon">${stand('keep', 84, 70)}</div><div><h2>Game menu</h2><p class="muted">${TITLE}${TESTING ? ' · testing copy' : ''}</p></div></div><div class="menu">
+  const mp = S.mp;
+  return `<div class="m-head"><div class="m-icon">${stand('keep', 84, 70)}</div><div><h2>Game menu</h2><p class="muted">${TITLE} · ${mp ? `on the server ${esc(mp.name)}` : 'solo game'}${TESTING ? ' · testing copy' : ''}</p></div></div><div class="menu">
     <button class="btn wide" data-act="saveNow">Save now</button>
+    <button class="btn wide ghost" data-act="modeOpen">${ico('i_map')}Solo or multiplayer…</button>
     <button class="btn wide ghost" data-act="help">How to play</button>
-    ${TESTING ? `<button class="btn wide ghost" data-act="supplies">${ico('i_cart')}Testing supplies (+5,000 of everything)</button>` : ''}
-    <button class="btn wide danger" data-act="newAsk">Start a new game</button></div>`;
+    ${installRow()}
+    ${TESTING && !mp ? `<button class="btn wide ghost" data-act="supplies">${ico('i_cart')}Testing supplies (+5,000 of everything)</button>` : ''}
+    ${mp ? '<button class="btn wide danger" data-act="leaveSrvAsk">Leave this server</button>' : '<button class="btn wide danger" data-act="newAsk">Start a new game</button>'}</div>`;
 }
 function modalConfirm(m) {
   return `<div class="m-head"><div class="m-icon">${pic(m.art || 'i_scroll')}</div><div><h2>${esc(m.title)}</h2><p>${esc(m.text)}</p></div></div><div class="m-foot"><span class="grow"></span><button class="btn ghost" data-act="closeModal">Cancel</button><button class="btn danger" data-act="${m.act}">${esc(m.yes)}</button></div>`;
@@ -893,6 +987,9 @@ function renderModal() {
     case 'report': h = modalReport(m); break;
     case 'found': h = modalFound(); break;
     case 'welcome': h = modalWelcome(); break;
+    case 'mode': h = modalMode(); break;
+    case 'servers': h = modalServers(); break;
+    case 'gone': h = modalGone(m); break;
     case 'help': h = modalHelp(); break;
     case 'menu': h = modalMenu(); break;
     case 'confirm': h = modalConfirm(m); break;
@@ -902,7 +999,8 @@ function renderModal() {
   if (!UI.modal) { el.classList.add('hidden'); setHTML($('#modalHero'), ''); return; }
   el.classList.remove('hidden');
   $('#modalCard').className = 'modal-card m-' + m.type;
-  setHTML($('#modalHero'), m.type === 'welcome' ? cityShowcase() : '');   // kept apart from the body, so typing a name never redraws it
+  $('#modalCard').classList.toggle('fixed', m.type === 'welcome' || m.type === 'gone' || (UI.unborn && m.type === 'mode'));   // no way out but through
+  setHTML($('#modalHero'), m.type === 'welcome' || (m.type === 'mode' && UI.unborn) ? cityShowcase() : '');   // kept apart from the body, so typing a name never redraws it
   setHTML($('#modalBody'), h);
 }
 
@@ -983,10 +1081,41 @@ const ACT = {
   sheet(d) { UI.sheet = UI.sheet === d.s && !d.open ? null : d.s; UI.modal = null; if (UI.sheet === 'chat') UI.chatJump = true; },
   chatSend() { const inp = $('#chatInput'); sendChat(UI.chatTab, inp.value); inp.value = ''; UI.chatJump = true; },
   tileClose() { MapView.sel = null; },
-  speed(d) { S.speed = TESTING ? +d.v : Math.min(1, +d.v); },
+  speed(d) { if (!S.mp) S.speed = TESTING ? +d.v : Math.min(1, +d.v); },
   help() { UI.modal = { type: 'help' }; },
   menu() { UI.modal = { type: 'menu' }; },
-  closeModal() { if (UI.modal && UI.modal.type !== 'welcome') UI.modal = null; },
+  closeModal() {
+    const m = UI.modal;
+    if (!m || m.type === 'welcome' || m.type === 'gone') return;
+    if (UI.unborn && (m.type === 'mode' || m.type === 'servers')) { UI.modal = { type: 'mode' }; return; }    // nothing is being played yet: there is no game to go back to
+    UI.modal = null;
+  },
+  modeOpen() { UI.modal = { type: 'mode' }; },
+  modeSolo() {
+    if (!S.mp) { UI.modal = UI.unborn ? { type: 'welcome' } : null; return; }
+    if (Net.play('solo')) toast('Back in your solo game.', '');
+  },
+  modeMulti() {
+    if (UI.sel['sv-lord'] == null) { const n = UI.sel['w-lord'] || S.player.name; UI.sel['sv-lord'] = n === 'Rowan Ashby' ? '' : n; }   // every new game starts as Rowan Ashby
+    if (UI.sel['sv-city'] == null) UI.sel['sv-city'] = UI.sel['w-city'] || S.city.name;
+    UI.modal = { type: 'servers' };
+    Net.refresh();
+  },
+  svRefresh() { Net.refresh(); },
+  svJoin(d) { const who = svWho(); if (who) Net.join(d.id, String(UI.sel['sv-code-' + d.id] || '').trim().slice(0, 24), who[0], who[1]); },
+  svCreate() {
+    const who = svWho(), name = cleanName(UI.sel['sv-name']).slice(0, 24).trim(), code = String(UI.sel['sv-new-code'] || '').trim().slice(0, 24);
+    if (!who) return;
+    if (name.length < 3) { toast('Give the server a name of at least three letters.', 'bad'); return; }
+    if (code && code.length < 3) { toast('A join code needs at least three characters.', 'bad'); return; }
+    Net.create(name, code, who[0], who[1]);
+  },
+  svResume(d) { if (Net.play('mp:' + d.id)) toast(`Back at ${S.city.name}.`, ''); },
+  leaveSrvAsk() { UI.modal = { type: 'confirm', art: 't_ruin', title: `Leave ${S.mp.name}?`, text: 'Your city there, its army and its lands are given up for good, and its site is freed for somebody else.', yes: 'Leave', act: 'leaveSrvDo' }; },
+  leaveSrvDo() { UI.modal = null; Net.leave(); },
+  goneOk() { Net.forget(UI.modal.id); S = null; Net.play('solo'); UI.modal = { type: 'mode' }; },
+  showHuman(d) { const p = Net.byPid(d.pid); if (!p) return; UI.view = 'world'; UI.modal = null; UI.sheet = null; MapView.center(p.x, p.y); MapView.sel = { x: p.x, y: p.y }; MapView.reveal(); },
+  hGift(d) { Net.give(d.pid, d.res, 500); },
   plot(d) { UI.modal = plotOf(d.zone, +d.idx) ? { type: 'building', zone: d.zone, idx: +d.idx } : { type: 'pick', zone: d.zone, idx: +d.idx }; },
   wall() { UI.modal = { type: 'building', zone: 'wall', idx: 0 }; },
   cityZoom(d) { CityView.zoom(+d.f); },
@@ -1050,14 +1179,21 @@ const ACT = {
   aid() { requestAid(); },
   chatTab(d) { UI.chatTab = d.tab; UI.chatJump = true; },
   saveNow() { save(); toast('Game saved.', 'good'); UI.modal = null; },
-  supplies() { demoSupplies(); UI.modal = null; },
+  async install() {
+    const e = UI.installEvt;
+    UI.installEvt = null; UI.modal = null;
+    if (!e) return;
+    try { await e.prompt(); } catch (err) { toast('Open your browser menu and choose Install app.', ''); }
+  },
+  supplies() { testSupplies(); UI.modal = null; },
   newAsk() { UI.modal = { type: 'confirm', art: 't_ruin', title: 'Start a new game?', text: 'Your current city, army and alliances will be lost for good.', yes: 'Start over', act: 'newDo' }; },
   newDo() { startFresh(); },
   begin() {
     const lord = String(UI.sel['w-lord'] || '').trim().slice(0, 20), city = String(UI.sel['w-city'] || '').trim().slice(0, 20);
     if (lord) S.player.name = lord;
     if (city) S.city.name = city;
-    UI.modal = null;
+    UI.modal = null; UI.unborn = false;
+    Net.setMode('solo');
     sysLog(`${S.player.name} raised a banner over ${S.city.name}.`);
     pushChat('world', '📣', `A new lord, ${S.player.name}, has settled at ${S.city.name} (${HOME_X}, ${HOME_Y}).`, 'news');
     save();
@@ -1069,13 +1205,18 @@ function runAct(el) {
   fn(el.dataset, el);
   frame();
 }
+/* A different game is on the table: put every view back to its start. */
+function freshViews() {
+  MapView.reset();
+  CityView.home();
+  UI.view = 'city'; UI.chatTab = 'world'; UI.alTab = 'members'; UI.chatJump = true; UI.sheet = null; UI.heard = {}; UI.told = {};
+  UI.sel = { 'w-lord': S.player.name, 'w-city': S.city.name };
+}
 function startFresh() {
   wipeSave();
   newGame();
-  MapView.reset();
-  CityView.home();
-  UI.view = 'city'; UI.chatTab = 'world'; UI.alTab = 'members'; UI.chatJump = true;
-  UI.sel = { 'w-lord': S.player.name, 'w-city': S.city.name };
+  UI.unborn = true;
+  freshViews();
   UI.modal = { type: 'welcome' };
 }
 
@@ -1083,8 +1224,13 @@ function startFresh() {
    Boot
    ============================================================ */
 function boot() {
-  const had = load();
+  // Carry on with whatever this browser was playing last: a server it had joined, or the solo game.
+  const was = Net.mode(), id = was.startsWith('mp:') ? was.slice(3) : '';
+  let had = false;
+  if (/^[a-z0-9]{6}$/.test(id)) { SAVE_KEY = MP_SAVE + id; had = load() && !!S.mp; if (!had) Net.forget(id); }
+  if (!had) { SAVE_KEY = SOLO_KEY; had = load(); }
   if (!had) newGame();
+  UI.unborn = !had;                                   // nothing begun yet: the first thing to choose is how to play
   setMode();
   for (const mq of [PHONE_MQ, LAND_MQ]) {              // a turned phone, or a window dragged narrow
     const turn = () => { setMode(); frame(); };
@@ -1095,7 +1241,7 @@ function boot() {
   CityView.init();
   Bus.on('toast', showToast);
   Bus.on('ui', frame);
-  if (!had) { UI.sel = { 'w-lord': S.player.name, 'w-city': S.city.name }; UI.modal = { type: 'welcome' }; }
+  if (!had) { UI.sel = { 'w-lord': S.player.name, 'w-city': S.city.name }; UI.modal = { type: 'mode' }; }
 
   // Mouse presses act immediately so a panel refresh can never swallow a click; the keyboard falls through to the ordinary click event.
   // A finger cannot act on the way down (it may be the start of a scroll), so a touch is remembered and acted on as it lifts —
@@ -1172,8 +1318,14 @@ function boot() {
   }, 200);
   const loop = () => { if (UI.view === 'world') MapView.draw(); requestAnimationFrame(loop); };
   requestAnimationFrame(loop);
-  setInterval(() => { if (!(UI.modal && UI.modal.type === 'welcome')) save(); }, 10000);
-  window.addEventListener('beforeunload', () => { if (!(UI.modal && UI.modal.type === 'welcome')) save(); });
+  setInterval(() => { if (S && !UI.unborn) save(); }, 10000);
+  window.addEventListener('beforeunload', () => { if (S && !UI.unborn) save(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) Net.sync(); });
+  if (S.mp) Net.start();
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => { /* not installable here; the game plays the same */ });
+  let told = true;
+  try { told = !!localStorage.getItem('highkeep.news.mp'); localStorage.setItem('highkeep.news.mp', '1'); } catch (e) { /* storage unavailable */ }
+  if (!told && had && !S.mp) pushChat('world', '📣', 'News from beyond the sea: islands shared with other players are open. Open the menu (☰) and choose Solo or multiplayer to see them.', 'news');
   frame();
 }
 document.addEventListener('DOMContentLoaded', boot);

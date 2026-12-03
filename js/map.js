@@ -1,12 +1,24 @@
 'use strict';
 /* ============================================================
    Highkeep — world map: an isometric canvas of rendered tiles.
-   Pan, zoom, select, marching armies.
+   Pan, zoom, select, marching armies, and a small map of the
+   whole island in the corner.
    ============================================================ */
+
+/* Whose banner flies over a wild land: gold for yours, their own colour for another player's, their alliance's for a rival house. */
+const FRESH_MS = 180000;      // how long a newly taken land keeps calling attention to itself
+function ownerOf(t) {
+  if (!t.owner) return null;
+  if (t.owner === 'player') return { col: '#ffd24a', mine: true, human: true };
+  if (t.owner[0] === 'H') { const p = humans().find(q => 'H:' + q.pid === t.owner); return { col: p ? p.color : '#ffffff', human: true }; }
+  const l = lordById(t.owner), a = l && l.al && alById(l.al);
+  return { col: a ? a.color : '#d8d2c2' };
+}
 
 const MapView = {
   cv: null, ctx: null, z: 0.42, cam: { x: 0, y: 0 }, w: 0, h: 0,
   sel: null, hover: null, drag: null, pts: new Map(), pinch: null, slide: null, want: 0, needCenter: true, img: {},
+  geo: null, turf: null, turfKey: '', turfBox: null, seaPat: null, miniCv: null, miniCtx: null, miniMap: null,
 
   init() {
     const cv = this.cv = $('#mapCanvas');
@@ -78,7 +90,7 @@ const MapView = {
     // The pictures: every map piece, plus half- and quarter-size copies so they stay crisp when zoomed out.
     const marks = ['u_scout', 'i_cart', 'i_armor', 'i_weapons'];
     for (const name in ART.sprites) {
-      if (ART.sprites[name].g !== 'm' && name.indexOf('army_') !== 0 && marks.indexOf(name) < 0) continue;
+      if (name === 'world' || (ART.sprites[name].g !== 'm' && name.indexOf('army_') !== 0 && marks.indexOf(name) < 0)) continue;
       const im = new Image();
       im.onload = () => {
         const set = [im];
@@ -94,11 +106,29 @@ const MapView = {
       };
       im.src = artSrc(name);
     }
+
+    // the small map: press or drag on it to look there
+    const mc = this.miniCv = $('#miniMap');
+    if (mc) {
+      this.miniCtx = mc.getContext('2d');
+      let held = null;
+      const go = e => {
+        const M = this.miniMap, r = mc.getBoundingClientRect();
+        if (!M) return;
+        const u = (e.clientX - r.left - M.w / 2) / M.a + (MAP_W - MAP_H) / 2, v = (e.clientY - r.top - M.h / 2) / (M.a * M.r) + (MAP_W + MAP_H - 2) / 2;
+        this.center(clamp((u + v) / 2, 0, MAP_W - 1), clamp((v - u) / 2, 0, MAP_H - 1));
+      };
+      mc.addEventListener('pointerdown', e => { if (e.button !== 0) return; held = e.pointerId; try { mc.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointer */ } UI.handled = true; go(e); });
+      mc.addEventListener('pointermove', e => { if (held === e.pointerId) go(e); });
+      const drop = e => { if (held === e.pointerId) held = null; };
+      mc.addEventListener('pointerup', drop);
+      mc.addEventListener('pointercancel', drop);
+    }
   },
 
   reset() { this.sel = null; this.needCenter = true; },
 
-  /* Tile -> picture position, measured from the player's own tile at the middle of the island. */
+  /* Tile -> picture position, measured from the player's own tile. */
   at(x, y) { return [(x - y - HOME_X + HOME_Y) * ART.tw / 2, (x + y - HOME_X - HOME_Y) * ART.th / 2]; },
   sx(X) { return this.w / 2 + (X - this.cam.x) * this.z; },
   sy(Y) { return this.h / 2 + (Y - this.cam.y) * this.z; },
@@ -130,19 +160,24 @@ const MapView = {
     if (smooth) this.slide = { x0: this.cam.x, y0: this.cam.y, x1, y1, t0: performance.now() };
     else { this.cam.x = x1; this.cam.y = y1; }
   },
-  /* The camera may roam as far as the picture of the island reaches, and pull back until that picture just fills the view. */
+  /* How far the picture reaches: the tiles, the shore, and some sea beyond it. */
+  bounds() {
+    const a = this.at(-0.5, MAP_H - 0.5), b = this.at(MAP_W - 0.5, -0.5), c = this.at(-0.5, -0.5), d = this.at(MAP_W - 0.5, MAP_H - 0.5), mx = ART.tw * 1.7, my = ART.th * 2.2;
+    return { x0: a[0] - mx, x1: b[0] + mx, y0: c[1] - my, y1: d[1] + my };
+  },
+  /* The camera may roam as far as the picture reaches. It pulls back until the island fills the view — or, on a big
+     island, until the tiles are about as small as they can usefully be; the small map shows the rest. */
   limits() {
-    const s = ART.sprites.world, k = ART.px / (s.px || ART.px);
-    const hw = Math.min(s.ax, s.w - s.ax) * k - 4, hh = Math.min(s.ay, s.h - s.ay) * k - 4;
-    return { hw, hh, min: Math.max(this.w / (2 * hw), this.h / (2 * hh)), max: 0.8 };
+    const B = this.bounds();
+    return { B, min: Math.max(this.w / (B.x1 - B.x0), this.h / (B.y1 - B.y0), 0.1), max: 0.8 };
   },
   clampCam() {
     if (!this.w) return;
-    const L = this.limits();
+    const L = this.limits(), B = L.B;
     this.z = clamp(this.z, L.min, Math.max(L.min, L.max));
-    const rx = Math.max(0, L.hw - this.w / (2 * this.z)), ry = Math.max(0, L.hh - this.h / (2 * this.z));
-    this.cam.x = clamp(this.cam.x, -rx, rx);
-    this.cam.y = clamp(this.cam.y, -ry, ry);
+    const hw = this.w / (2 * this.z), hh = this.h / (2 * this.z);
+    this.cam.x = B.x1 - B.x0 <= 2 * hw ? (B.x0 + B.x1) / 2 : clamp(this.cam.x, B.x0 + hw, B.x1 - hw);
+    this.cam.y = B.y1 - B.y0 <= 2 * hh ? (B.y0 + B.y1) / 2 : clamp(this.cam.y, B.y0 + hh, B.y1 - hh);
   },
   zoom(f, px, py) {
     if (px == null) { px = this.w / 2; py = this.h / 2; }
@@ -163,6 +198,7 @@ const MapView = {
   piece(t, x, y) {
     if (t.t === 'home') return 't_home' + cityTier(bLevel('keep'));
     if (t.t === 'city') return 't_city' + cityTier(lordById(t.lord).lvl);
+    if (t.t === 'seat') { const p = humanAt(t); return p ? 't_city' + cityTier(p.keep) : null; }
     if (t.t === 'camp') return t.respawnAt ? 't_ruin' : 't_camp';
     if (LANDS[t.t]) return 't_' + t.t;
     const n = this.noise(x, y);
@@ -185,6 +221,110 @@ const MapView = {
     ctx.closePath();
   },
 
+  /* The island is drawn, not loaded, so it can be whatever size the world is. Its outline is the map square
+     pushed outward a little, with a ragged edge: one ring for the meadow, wider ones for the sand and the shallows. */
+  shore() {
+    const key = MAP_W + 'x' + MAP_H;
+    if (this.geo && this.geo.key === key) return this.geo;
+    const n = Math.max(8, Math.round(13 * (MAP_W + MAP_H) / 50));
+    const ring = (grow, seed, lo, hi) => {
+      const R = seeded(seed), pts = [];
+      const c = [[-0.5 - grow, -0.5 - grow], [MAP_W - 0.5 + grow, -0.5 - grow], [MAP_W - 0.5 + grow, MAP_H - 0.5 + grow], [-0.5 - grow, MAP_H - 0.5 + grow]];
+      const out = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+      for (let k = 0; k < 4; k++) {
+        const a = c[k], b = c[(k + 1) % 4];
+        for (let i = 0; i < n; i++) {
+          const t = i / n, extra = i ? (lo + (hi - lo) * R()) * Math.sqrt(Math.sin(t * Math.PI)) : 0;
+          pts.push([a[0] + (b[0] - a[0]) * t + out[k][0] * extra, a[1] + (b[1] - a[1]) * t + out[k][1] * extra]);
+        }
+      }
+      return pts;
+    };
+    this.geo = { key, n, meadow: ring(0.18, 8, 0.1, 0.5), sand: ring(0.62, 4, 0.1, 0.6), shallows: ring(1.3, 3, 0.1, 0.8) };
+    return this.geo;
+  },
+  /* Two soft, mottled textures, made once: grass for the meadow and water for the sea. */
+  textures() {
+    const key = MAP_W + 'x' + MAP_H;
+    if (this.turf && this.turfKey === key) return;
+    const soft = (x, y, wrap) => {                    // noise that blends smoothly between whole-number corners
+      const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0, u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+      const g = (i, j) => wrap ? this.noise(((i % wrap) + wrap) % wrap, ((j % wrap) + wrap) % wrap) : this.noise(i, j);
+      const a = g(x0, y0), b = g(x0 + 1, y0), c = g(x0, y0 + 1), d = g(x0 + 1, y0 + 1);
+      return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+    };
+    const paint = (w, h, fn) => {
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const g = c.getContext('2d'), im = g.createImageData(w, h), d = im.data;
+      for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i += 4) {
+        const t = clamp((fn(x, y) - 0.5) * 1.9 + 0.5, 0, 1), k = t * t * (3 - 2 * t), A = fn.lo, B = fn.hi;
+        d[i] = A[0] + (B[0] - A[0]) * k; d[i + 1] = A[1] + (B[1] - A[1]) * k; d[i + 2] = A[2] + (B[2] - A[2]) * k; d[i + 3] = 255;
+      }
+      g.putImageData(im, 0, 0);
+      return c;
+    };
+    // the meadow: one picture stretched over the whole island, its patches a few tiles across and flattened like the ground
+    const B = this.bounds(), per = 10, tw = Math.round((MAP_W + MAP_H) / 2 * per * 1.08), th = Math.round(tw * (B.y1 - B.y0) / (B.x1 - B.x0));
+    const grass = (x, y) => soft(x / (per * 2.6), y / (per * 1.5) + 40) * 0.55 + soft(x / (per * 1.1) + 90, y / (per * 0.65)) * 0.3 + soft(x / (per * 0.45), y / (per * 0.27) + 7) * 0.15;
+    grass.lo = [106, 153, 73]; grass.hi = [143, 190, 96];
+    this.turf = paint(tw, th, grass);
+    this.turfBox = B; this.turfKey = key;
+    if (!this.seaPat) {                               // the sea: a square that repeats without a seam
+      const sea = (x, y) => soft(x / 32, y / 32, 8) * 0.65 + soft(x / 16 + 3, y / 16 + 5, 16) * 0.35;
+      sea.lo = [56, 118, 156]; sea.hi = [78, 152, 191];
+      this.seaPat = this.ctx.createPattern(paint(256, 256, sea), 'repeat');
+    }
+  },
+  trace(pts, dy) {
+    const ctx = this.ctx;
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      const p = this.at(pts[i][0], pts[i][1]), X = this.sx(p[0]), Y = this.sy(p[1]) + (dy || 0);
+      if (i) ctx.lineTo(X, Y); else ctx.moveTo(X, Y);
+    }
+    ctx.closePath();
+  },
+  backdrop() {
+    const ctx = this.ctx, z = this.z, G = this.shore();
+    this.textures();
+    const k = Math.max(0.5, z * 5), ox = this.sx(0), oy = this.sy(0);
+    ctx.save();
+    ctx.translate(ox, oy); ctx.scale(k, k);
+    ctx.fillStyle = this.seaPat;
+    ctx.fillRect(-ox / k, -oy / k, this.w / k, this.h / k);
+    ctx.restore();
+    const drop = 34 * z;                              // the meadow stands this far above the beach
+    this.trace(G.shallows, drop); ctx.fillStyle = 'rgba(118,199,213,.92)'; ctx.fill();
+    this.trace(G.sand, drop); ctx.fillStyle = '#e9d09a'; ctx.fill();
+    ctx.fillStyle = '#866a45';                        // the cliff, along the two shores that face you
+    const M = G.meadow, P = i => { const p = this.at(M[i % M.length][0], M[i % M.length][1]); return [this.sx(p[0]), this.sy(p[1])]; };
+    ctx.beginPath();
+    for (let i = G.n; i < 3 * G.n; i++) {
+      const a = P(i), b = P(i + 1);
+      ctx.moveTo(a[0], a[1] - 1); ctx.lineTo(b[0], b[1] - 1); ctx.lineTo(b[0], b[1] + drop); ctx.lineTo(a[0], a[1] + drop); ctx.closePath();
+    }
+    ctx.fill();
+    this.trace(M, 0);
+    ctx.save();
+    ctx.clip();
+    const T = this.turfBox;
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(this.turf, this.sx(T.x0), this.sy(T.y0), (T.x1 - T.x0) * z, (T.y1 - T.y0) * z);
+    ctx.restore();
+  },
+  /* A banner on a pole: this land is taken. It never shrinks out of sight. */
+  flag(X, Y, col, phase) {
+    const ctx = this.ctx, s = Math.max(this.z, 0.26) / 0.34, x = X + 20 * s, top = Y - 36 * s, wave = Math.sin(performance.now() / 280 + phase) * 1.6 * s;
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#2a2012'; ctx.lineWidth = Math.max(1.6, 2.4 * s);
+    ctx.beginPath(); ctx.moveTo(x, Y + 3 * s); ctx.lineTo(x, top); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x + 21 * s, top + 6.5 * s + wave); ctx.lineTo(x, top + 13 * s); ctx.closePath();
+    ctx.fillStyle = col; ctx.fill();
+    ctx.lineWidth = Math.max(1, 1.2 * s); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, top - 1.5 * s, Math.max(1.5, 2.2 * s), 0, Math.PI * 2); ctx.fillStyle = '#f6e3a8'; ctx.fill(); ctx.stroke();
+  },
+
   draw() {
     const cv = this.cv, w = cv.clientWidth, h = cv.clientHeight;
     if (!w || !h || !S) return;
@@ -204,9 +344,7 @@ const MapView = {
     const ctx = this.ctx, z = this.z, tw = ART.tw * z, th = ART.th * z, now = performance.now();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.imageSmoothingQuality = 'high';
-    ctx.fillStyle = '#2d7396';
-    ctx.fillRect(0, 0, w, h);
-    this.put('world', this.sx(0), this.sy(0));
+    this.backdrop();
 
     // faint tile lines, so distances can be read off the land
     if (z >= 0.2) {
@@ -234,16 +372,29 @@ const MapView = {
     }
 
     // banners on the ground: whose land is whose
+    const flags = [];
     for (const [x, y, X, Y, t] of seen) {
-      let col = null;
+      let col = null, bold = t.t === 'home';
       if (t.t === 'home') col = '#f3d488';
       else if (t.t === 'city') { const l = lordById(t.lord), a = l.al && alById(l.al); col = a ? a.color : '#d8d2c2'; }
-      else if (LANDS[t.t] && t.owner === 'player') col = '#f3d488';
-      else if (LANDS[t.t] && t.owner) { const l = lordById(t.owner), a = l && l.al && alById(l.al); col = a ? a.color : '#d8d2c2'; }
+      else if (t.t === 'seat') { const p = humanAt(t); if (p) { col = p.color; bold = true; } }
+      else if (LANDS[t.t] && t.owner) {
+        const o = ownerOf(t);
+        col = o.col; bold = !!o.human;
+        if (o.human) {                                  // land a player has taken: a flag over it, and a ring that pulses while the news is fresh
+          flags.push([X, Y, o.col, x * 3 + y]);
+          const age = S.time - (t.capAt || -1e9);
+          if (age >= 0 && age < FRESH_MS) {
+            const k = (now / 1100) % 1;
+            this.diamond(X, Y, 1 + 0.9 * k);
+            ctx.globalAlpha = 0.85 * (1 - k); ctx.strokeStyle = o.col; ctx.lineWidth = 3; ctx.stroke(); ctx.globalAlpha = 1;
+          }
+        }
+      }
       if (!col) continue;
       this.diamond(X, Y, 0.93);
-      ctx.globalAlpha = t.t === 'home' ? 0.34 : 0.22; ctx.fillStyle = col; ctx.fill();
-      ctx.globalAlpha = 0.95; ctx.strokeStyle = col; ctx.lineWidth = t.t === 'home' ? 2.5 : 1.8; ctx.stroke();
+      ctx.globalAlpha = bold ? 0.36 : 0.2; ctx.fillStyle = col; ctx.fill();
+      ctx.globalAlpha = 0.95; ctx.strokeStyle = col; ctx.lineWidth = bold ? 2.8 : 1.6; ctx.stroke();
       ctx.globalAlpha = 1;
     }
     if (this.hover && !this.drag) {
@@ -283,16 +434,27 @@ const MapView = {
       }
       let lvl = 0, label = '', col = '#fff', gold = false;
       if (t.t === 'home') { label = S.city.name; col = '#f3d488'; }
+      else if (t.t === 'seat') { const p = humanAt(t); if (p) { lvl = p.keep; label = p.city; col = p.color; } }
       else if (t.t === 'city') { const l = lordById(t.lord), a = l.al && alById(l.al); lvl = Math.round(l.lvl); label = l.city; if (a) col = a.color; }
       else if (t.t === 'camp') lvl = t.lvl;
       else if (LANDS[t.t]) { lvl = t.lvl; gold = t.owner === 'player'; }
       if (lvl || label) labels.push([X, Y, lvl, label, col, gold, t.t === 'home' ? ART.sprites[name].ay : 0]);
     }
 
+    // land a player holds: its two near edges are drawn again over whatever stands on it, and a flag flies above
+    for (const f of flags) {
+      const a = ART.tw / 2 * z * 0.93, b = ART.th / 2 * z * 0.93;
+      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(f[0] - a, f[1]); ctx.lineTo(f[0], f[1] + b); ctx.lineTo(f[0] + a, f[1]);
+      ctx.strokeStyle = 'rgba(20,14,4,.55)'; ctx.lineWidth = 5.5; ctx.stroke();
+      ctx.strokeStyle = f[2]; ctx.lineWidth = 3; ctx.stroke();
+      this.flag(f[0], f[1], f[2], f[3]);
+    }
+
     // marching armies
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    for (const m of S.marches) {
-      if (m.kind === 'raid' && !raidVisible(m)) continue;
+    for (const m of S.marches.concat(Net.ghosts())) {
+      if (m.kind === 'raid' && !m.pvp && !raidVisible(m)) continue;
       const a = this.at(m.fx, m.fy), b = this.at(m.tx, m.ty);
       const ax = this.sx(a[0]), ay = this.sy(a[1]), bx = this.sx(b[0]), by = this.sy(b[1]);
       const p = clamp((S.time - m.start) / Math.max(1, m.end - m.start), 0, 1);
@@ -362,5 +524,77 @@ const MapView = {
         ctx.strokeStyle = '#3a2a0a'; ctx.lineWidth = 1.5; ctx.stroke();
       }
     }
+    this.drawMini();
+  },
+
+  /* The whole island at a glance. Cities are dots in their alliance's colour; land a player holds is a bright
+     lozenge in that player's colour, ringed while it is newly taken; the box is what the big map is showing. */
+  drawMini() {
+    const cv = this.miniCv, ctx = this.miniCtx;
+    if (!cv || !ctx) return;
+    const w = cv.clientWidth, h = cv.clientHeight;
+    if (!w || !h) return;
+    const dpr = window.devicePixelRatio || 1, now = performance.now();
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const pad = 8, r = ART.th / ART.tw, a = Math.min((w - 2 * pad) / (MAP_W + MAP_H), (h - 2 * pad) / ((MAP_W + MAP_H) * r));
+    this.miniMap = { w, h, a, r };
+    const P = (x, y) => [w / 2 + (x - y - (MAP_W - MAP_H) / 2) * a, h / 2 + (x + y - (MAP_W + MAP_H - 2) / 2) * a * r];
+    const loz = (p, s) => { ctx.beginPath(); ctx.moveTo(p[0], p[1] - s * 0.72); ctx.lineTo(p[0] + s, p[1]); ctx.lineTo(p[0], p[1] + s * 0.72); ctx.lineTo(p[0] - s, p[1]); ctx.closePath(); };
+    // the island
+    const c0 = P(-0.5, -0.5), c1 = P(MAP_W - 0.5, -0.5), c2 = P(MAP_W - 0.5, MAP_H - 0.5), c3 = P(-0.5, MAP_H - 0.5);
+    ctx.beginPath(); ctx.moveTo(c0[0], c0[1]); ctx.lineTo(c1[0], c1[1]); ctx.lineTo(c2[0], c2[1]); ctx.lineTo(c3[0], c3[1]); ctx.closePath();
+    ctx.fillStyle = '#4f8540'; ctx.fill();
+    ctx.strokeStyle = '#e3cc94'; ctx.lineWidth = 1.2; ctx.stroke();
+    // lands: a faint speck for a rival house's, a bright lozenge for a player's
+    const mine = [], theirs = [];
+    for (let i = 0; i < S.map.length; i++) {
+      const t = S.map[i];
+      if (!t.owner || !LANDS[t.t]) continue;
+      const o = ownerOf(t), p = P(i % MAP_W, Math.floor(i / MAP_W));
+      if (o.human) (o.mine ? mine : theirs).push([p, o.col, S.time - (t.capAt || -1e9)]);
+      else { ctx.globalAlpha = 0.6; ctx.fillStyle = o.col; ctx.fillRect(p[0] - 1, p[1] - 1, 2, 2); ctx.globalAlpha = 1; }
+    }
+    // the rival houses
+    for (const l of S.lords) {
+      const p = P(l.x, l.y), al = l.al && alById(l.al);
+      ctx.fillStyle = al ? al.color : '#d8d2c2';
+      ctx.fillRect(p[0] - 1.7, p[1] - 1.7, 3.4, 3.4);
+      ctx.strokeStyle = 'rgba(8,12,18,.75)'; ctx.lineWidth = 0.8; ctx.strokeRect(p[0] - 1.7, p[1] - 1.7, 3.4, 3.4);
+    }
+    // armies on the road
+    ctx.lineWidth = 1.2;
+    for (const m of S.marches.concat(Net.ghosts())) {
+      if (m.kind === 'raid' && !m.pvp && !raidVisible(m)) continue;
+      const p0 = P(m.fx, m.fy), p1 = P(m.tx, m.ty), k = clamp((S.time - m.start) / Math.max(1, m.end - m.start), 0, 1);
+      ctx.strokeStyle = m.kind === 'raid' ? '#ff6b5a' : m.kind === 'return' ? '#efe9da' : (m.kind === 'reinforce' || m.kind === 'aid') ? '#7fd39a' : '#f3d488';
+      ctx.globalAlpha = 0.55; ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.stroke(); ctx.globalAlpha = 1;
+      ctx.fillStyle = ctx.strokeStyle; ctx.beginPath(); ctx.arc(p0[0] + (p1[0] - p0[0]) * k, p0[1] + (p1[1] - p0[1]) * k, 2.1, 0, Math.PI * 2); ctx.fill();
+    }
+    // land held by players, drawn over everything else so it cannot be missed
+    for (const [p, col, age] of theirs.concat(mine)) {
+      const fresh = age >= 0 && age < FRESH_MS;
+      if (fresh) { const k = (now / 1100) % 1; ctx.globalAlpha = 1 - k; ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.arc(p[0], p[1], 4 + 9 * k, 0, Math.PI * 2); ctx.stroke(); ctx.globalAlpha = 1; }
+      loz(p, fresh ? 5.2 : 4.2);
+      ctx.fillStyle = col; ctx.fill();
+      ctx.strokeStyle = '#10151e'; ctx.lineWidth = 1.2; ctx.stroke();
+    }
+    // the other players' cities, then your own
+    for (const q of humans()) {
+      const p = P(q.x, q.y);
+      ctx.beginPath(); ctx.arc(p[0], p[1], 4.2, 0, Math.PI * 2); ctx.fillStyle = q.color; ctx.fill();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.4; ctx.stroke();
+    }
+    const hp = P(HOME_X, HOME_Y), beat = 0.5 + 0.5 * Math.sin(now / 420);
+    ctx.beginPath(); ctx.arc(hp[0], hp[1], 6.5 + 2.5 * beat, 0, Math.PI * 2); ctx.strokeStyle = `rgba(243,212,136,${0.55 - 0.3 * beat})`; ctx.lineWidth = 1.5; ctx.stroke();
+    loz(hp, 5.6); ctx.fillStyle = '#f3d488'; ctx.fill(); ctx.strokeStyle = '#3a2a0a'; ctx.lineWidth = 1.4; ctx.stroke();
+    // what the big map is showing
+    const U = X => X / (ART.tw / 2) + HOME_X - HOME_Y, V = Y => Y / (ART.th / 2) + HOME_X + HOME_Y;
+    const hw = this.w / (2 * this.z), hh = this.h / (2 * this.z);
+    const x0 = w / 2 + (U(this.cam.x - hw) - (MAP_W - MAP_H) / 2) * a, x1 = w / 2 + (U(this.cam.x + hw) - (MAP_W - MAP_H) / 2) * a;
+    const y0 = h / 2 + (V(this.cam.y - hh) - (MAP_W + MAP_H - 2) / 2) * a * r, y1 = h / 2 + (V(this.cam.y + hh) - (MAP_W + MAP_H - 2) / 2) * a * r;
+    ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 1.3;
+    ctx.strokeRect(Math.max(1, x0), Math.max(1, y0), Math.min(w - 1, x1) - Math.max(1, x0), Math.min(h - 1, y1) - Math.max(1, y0));
   },
 };

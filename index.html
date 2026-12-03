@@ -6,6 +6,12 @@
 <meta name="theme-color" content="#171c28">
 <title>Highkeep</title>
 <link rel="icon" href="assets/highkeep.ico">
+<script>/* what lets a phone install the game; a copy opened straight from its files cannot use it */
+  if (location.protocol !== 'file:') { const m = document.createElement('link'); m.rel = 'manifest'; m.href = 'manifest.json'; document.head.appendChild(m); }</script>
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Highkeep">
+<meta name="description" content="Build a walled city, raise an army and deal with rival lords: on an island of your own, or on a server shared with friends.">
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -34,6 +40,7 @@
     <div id="topright">
       <span class="pill hidden" id="truce" title="While the truce lasts, no lord may attack you. Attacking another lord's city ends it early."></span>
       <span class="pill" id="powerPill" title="Your power"></span>
+      <button class="pill hidden" id="netPill" data-act="menu" title="The server you are playing on"></button>
       <div class="speed" id="speed"></div>
       <button class="icon-btn" data-act="help" title="How to play">?</button>
       <button class="icon-btn" data-act="menu" title="Game menu">☰</button>
@@ -71,6 +78,7 @@
         <button data-act="zoomOut" title="Zoom out">−</button>
       </div>
       <div id="mapLegend"></div>
+      <canvas id="miniMap" title="The whole island. Press or drag to look there."></canvas>
     </section>
     <section class="view" id="view-army"></section>
     <section class="view" id="view-alliance"></section>
@@ -99,8 +107,10 @@
 
 <script src="js/sprites.js"></script>
 <script src="js/data.js"></script>
+<script src="js/world.js"></script>
 <script src="js/engine.js"></script>
 <script src="js/diplomacy.js"></script>
+<script src="js/net.js"></script>
 <script src="js/map.js"></script>
 <script src="js/city.js"></script>
 <script src="js/ui.js"></script>

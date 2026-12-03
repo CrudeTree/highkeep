@@ -1,4 +1,5 @@
 // Tiny static server for local play: `node serve.js` then open http://localhost:5173
+// For multiplayer on your own computer, also run:  python server/highkeep_server.py
 // Sends no-cache headers so a reload always picks up edited files.
 const http = require('http');
 const fs = require('fs');
@@ -14,7 +15,22 @@ const TYPES = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon',
 };
 
+// Multiplayer: anything under /api/ is handed to the game service (python server/highkeep_server.py), if it is running.
+const API_PORT = Number(process.env.API_PORT) || 8791;
+function passToService(req, res) {
+  const up = http.request({ host: '127.0.0.1', port: API_PORT, path: req.url, method: req.method, headers: req.headers }, r => {
+    res.writeHead(r.statusCode, r.headers);
+    r.pipe(res);
+  });
+  up.on('error', () => {
+    res.writeHead(502, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: false, err: 'off', msg: 'The multiplayer service is not running.' }));
+  });
+  req.pipe(up);
+}
+
 const server = http.createServer((req, res) => {
+  if (req.url.startsWith('/api/')) return passToService(req, res);
   let rel = decodeURIComponent(req.url.split('?')[0]);
   if (rel.endsWith('/')) rel += 'index.html';
   const file = path.normalize(path.join(ROOT, rel));

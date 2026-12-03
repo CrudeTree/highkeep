@@ -6,9 +6,10 @@
    ============================================================ */
 
 let S = null;
-const SAVE_KEY = 'highkeep.save.v1';
+const SOLO_KEY = 'highkeep.save.v1';
+let SAVE_KEY = SOLO_KEY;              // a game on a server keeps its own save, apart from the solo one
 const BUILD_SLOTS = 2, TRAIN_SLOTS = 4;
-const TRUCE_MS = 8 * 60000, CAMP_RESPAWN = 4 * 60000, GARRISON_MS = 6 * 60000;
+const TRUCE_MS = 8 * 60000 * SLOW, CAMP_RESPAWN = 4 * 60000 * SLOW, GARRISON_MS = 6 * 60000 * SLOW;
 const FOUND_COST = 1500;
 const MARKET_VAL = { food: 1, wood: 1, stone: 1.4, iron: 2 };
 
@@ -25,7 +26,8 @@ const copy = o => Object.assign({}, o);
 /* ============================================================
    New game and world generation
    ============================================================ */
-function newState() {
+function newState(o) {
+  o = o || {};
   const st = {
     v: 1, time: 0, speed: 1, seq: 1,
     player: { name: 'Rowan Ashby', al: null, role: null },
@@ -48,83 +50,11 @@ function newState() {
     rel: { 'a1|a2': 'war', 'a2|a3': 'friendly' },
   };
   st.town[0] = { type: 'keep', level: 1 };
-  genWorld(st);
+  // The island: a fresh one of your own, or the one a server keeps for everybody on it. You take one of its ten sites.
+  const L = o.layout || genLayout(newSeed());
+  populate(st, L, o.seat != null ? o.seat : Math.floor(Math.random() * L.seats.length));
+  if (o.mp) st.mp = o.mp;
   return migrate(st);
-}
-
-function genWorld(st) {
-  const map = [];
-  for (let i = 0; i < MAP_W * MAP_H; i++) map.push({ t: 'plain' });
-  const at = (x, y) => map[y * MAP_W + x];
-  const inb = (x, y) => x >= 1 && y >= 1 && x < MAP_W - 1 && y < MAP_H - 1;
-  const hd = (x, y) => Math.hypot(x - HOME_X, y - HOME_Y);
-  at(HOME_X, HOME_Y).t = 'home';
-
-  // Rival lords: the nearest are the weakest, the far corners hold the great houses.
-  const names = shuffle(LORD_NAMES.slice()), cities = shuffle(CITY_NAMES.slice());
-  const order = ['a3', 'a2', null, 'a1', 'a3', 'a2', 'a1', null, 'a2', 'a3', 'a1', 'a2', null, 'a1'];
-  const baseAtt = { a1: -30, a2: 0, a3: 15 };
-  st.lords = [];
-  order.forEach((al, i) => {
-    for (let tries = 0; tries < 300; tries++) {
-      const r = Math.max(3, 3.2 + i * 0.7 + rand(-0.6, 0.6) - tries * 0.02), a = rand(0, Math.PI * 2);
-      const x = Math.round(HOME_X + r * Math.cos(a)), y = Math.round(HOME_Y + r * Math.sin(a));
-      if (!inb(x, y) || at(x, y).t !== 'plain' || hd(x, y) < 2.9) continue;
-      if (st.lords.some(l => Math.hypot(l.x - x, l.y - y) < 2.5)) continue;
-      const lvl = clamp(1 + i * 0.66 + rand(-0.25, 0.25), 1, 10);
-      const base = (al ? baseAtt[al] : -10) + randInt(-8, 8);
-      st.lords.push({
-        id: 'L' + i, name: names[i], city: cities[i], x, y, lvl, al, att: base, base,
-        troops: lordTroops(lvl), res: campLoot(lvl, 3), towers: Math.round(lvl * 2), inviteAt: 0, revengeAt: 0,
-      });
-      at(x, y).t = 'city'; at(x, y).lord = 'L' + i;
-      break;
-    }
-  });
-
-  const freeNear = (rmin, rmax) => {
-    for (let i = 0; i < 300; i++) {
-      const r = rand(rmin, rmax), a = rand(0, Math.PI * 2);
-      const x = Math.round(HOME_X + r * Math.cos(a)), y = Math.round(HOME_Y + r * Math.sin(a));
-      if (inb(x, y) && at(x, y).t === 'plain') return [x, y];
-    }
-    return null;
-  };
-
-  // Raider camps: a few easy ones on the doorstep, tougher ones further out.
-  const placeCamp = (x, y, lvl) => {
-    const t = at(x, y);
-    t.t = 'camp'; t.lvl = lvl; t.troops = campTroops(lvl); t.res = campLoot(lvl); t.respawnAt = 0;
-  };
-  [[1.4, 2.4, 1], [1.8, 2.8, 1], [2.5, 3.5, 2], [3, 4, 2], [3.5, 4.5, 3]].forEach(([a, b, lvl]) => {
-    const p = freeNear(a, b);
-    if (p) placeCamp(p[0], p[1], lvl);
-  });
-  for (let i = 0; i < 46; i++) {
-    const x = randInt(1, MAP_W - 2), y = randInt(1, MAP_H - 2);
-    if (at(x, y).t !== 'plain' || hd(x, y) < 2.5) continue;
-    placeCamp(x, y, clamp(Math.round(hd(x, y) * 0.75 + rand(-1, 1)), 1, 10));
-  }
-
-  // Wild lands.
-  const landTypes = Object.keys(LANDS);
-  const placeLand = (x, y, type, lvl) => {
-    const t = at(x, y);
-    t.t = type; t.lvl = lvl; t.owner = null; t.troops = campTroops(lvl, 0.6); t.respawnAt = 0;
-  };
-  landTypes.forEach(type => { const p = freeNear(1, 3); if (p) placeLand(p[0], p[1], type, 1); });
-  for (let y = 0; y < MAP_H; y++) for (let x = 0; x < MAP_W; x++) {
-    if (at(x, y).t !== 'plain' || Math.random() > 0.3) continue;
-    placeLand(x, y, pick(landTypes), clamp(Math.round(hd(x, y) * 0.65 + rand(-1.2, 1.2)), 1, 10));
-  }
-  // Some lands beside a lord's city already fly their banner.
-  for (const l of st.lords) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-    const x = l.x + dx, y = l.y + dy;
-    if (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H) continue;
-    const t = at(x, y);
-    if (LANDS[t.t] && !t.owner && Math.random() < 0.4) t.owner = l.id;
-  }
-  st.map = map;
 }
 
 /* ============================================================
@@ -137,6 +67,9 @@ const alById = id => S.alliances.find(a => a.id === id);
 const alMembers = id => S.lords.filter(l => l.al === id);
 const tech = k => S.tech[k] || 0;
 const distHome = (x, y) => Math.hypot(x - HOME_X, y - HOME_Y);
+/* Other people's cities, when the game is played on a server (net.js keeps the list). A site nobody has taken is open ground. */
+const humans = () => (S && S.mp && typeof Net !== 'undefined') ? Net.players : [];
+const humanAt = tile => (tile && tile.t === 'seat' && humans().find(p => p.seat === tile.seat)) || null;
 
 function plotOf(zone, idx) {
   if (zone === 'wall') return { type: 'wall', level: S.wall.level };
@@ -265,12 +198,12 @@ function claimQuest() {
   checkQuest();
   return OK;
 }
-function demoSupplies() {
-  if (!TESTING) return fail('Not in this copy of the game.');
+function testSupplies() {
+  if (!TESTING || S.mp) return fail('Not in this copy of the game.');
   gain({ food: 5000, wood: 5000, stone: 5000, iron: 5000, gold: 3000 });
   S.pop += 300;
-  toast('🎁 Demo supplies delivered.', 'good');
-  sysLog('A demo supply train arrived.');
+  toast('🎁 Testing supplies delivered.', 'good');
+  sysLog('A supply train for testing arrived.');
 }
 
 /* ============================================================
@@ -415,7 +348,7 @@ function travelTime(x, y, troops) {
   let sp = Infinity;
   for (const u in troops) if (troops[u] > 0) sp = Math.min(sp, UNITS[u].speed);
   if (!isFinite(sp)) return 0;
-  return Math.max(5000, distHome(x, y) / (sp * (1 + 0.08 * tech('logistics'))) * 60000);
+  return Math.max(5000, distHome(x, y) / (sp * (1 + 0.08 * tech('logistics'))) * 60000) * SLOW;
 }
 function sendMarch(kind, x, y, sel) {
   const tile = tileAt(x, y);
@@ -433,9 +366,15 @@ function sendMarch(kind, x, y, sel) {
   if (!n) return fail('Choose which troops to send.');
   if (kind === 'scout' && Object.keys(troops).some(u => u !== 'scout')) return fail('Only Outriders can scout.');
   if (n > marchCap(bLevel('muster'))) return fail(`Your Muster Field can only marshal ${fmt(marchCap(bLevel('muster')))} troops per march.`);
-  if (tile.t === 'home' || tile.t === 'plain') return fail('There is nothing there to march on.');
+  if (tile.t === 'home' || tile.t === 'plain' || (tile.t === 'seat' && !humanAt(tile))) return fail('There is nothing there to march on.');
+  const foe = humanAt(tile);                            // another player's city
+  if (foe) { const why = Net.barred(kind, foe); if (why) return fail(why); }
   if (kind === 'attack') {
     if (tile.owner === 'player') return fail('That land is already yours.');
+    if (S.mp && tile.owner && tile.owner[0] === 'H') {
+      const wait = Net.landWait(tIdx(x, y));
+      if (wait) return fail(`That land changed hands a little while ago. Its holder cannot be driven off it for another ${wait} min.`);
+    }
     if (tile.t === 'camp' && tile.respawnAt) return fail('That camp is already ashes. Raiders will return in time.');
     if (tile.t === 'city') {
       const st = stanceTo(lordById(tile.lord));
@@ -445,8 +384,10 @@ function sendMarch(kind, x, y, sel) {
   }
   for (const u in troops) S.troops[u] -= troops[u];
   const dur = travelTime(x, y, troops);
-  S.marches.push({ id: S.seq++, kind, who: 'player', fx: HOME_X, fy: HOME_Y, tx: x, ty: y, start: S.time, end: S.time + dur, troops });
-  if (kind === 'attack' && tile.t === 'city' && S.time < S.truceUntil) {
+  const m = { id: S.seq++, kind, who: 'player', fx: HOME_X, fy: HOME_Y, tx: x, ty: y, start: S.time, end: S.time + dur, troops };
+  S.marches.push(m);
+  if (foe) { m.foe = foe.pid; if (kind === 'attack') Net.declare(m); }
+  if (kind === 'attack' && (tile.t === 'city' || foe) && S.time < S.truceUntil) {
     S.truceUntil = S.time;
     sysLog('By marching on another lord you have broken the truce.');
   }
@@ -593,8 +534,9 @@ const fortDiff = (a, b) => { const o = {}; for (const k in a) if (a[k] - (b[k] |
 
 function resolveAttack(m) {
   const tile = tileAt(m.tx, m.ty);
+  if (tile.t === 'seat') return S.mp && m.foe ? Net.arrive(m) : sendReturn(m, m.troops, {});     // another player's walls: the server has their garrison
   const pA = { troops: m.troops, atkMul: 1 + 0.05 * tech('weapons'), defMul: 1 + 0.05 * tech('armor') };
-  let D, name, lord = null, kind;
+  let D, name, lord = null, rival = null, kind;
   if (tile.t === 'camp') {
     kind = 'camp'; name = `Raider Camp (Lv ${tile.lvl})`;
     if (tile.respawnAt) {
@@ -609,7 +551,8 @@ function resolveAttack(m) {
   } else if (LANDS[tile.t]) {
     kind = 'land'; name = `${LANDS[tile.t].name} (Lv ${tile.lvl})`;
     if (tile.owner === 'player') return sendReturn(m, m.troops, {});
-    if (tile.owner) lord = lordById(tile.owner);
+    if (tile.owner && tile.owner[0] === 'H') rival = humans().find(p => 'H:' + p.pid === tile.owner) || { name: 'another player' };
+    else if (tile.owner) lord = lordById(tile.owner);
     D = { troops: tile.troops || {}, wallLevel: 0 };
   } else return sendReturn(m, m.troops, {});
 
@@ -626,7 +569,7 @@ function resolveAttack(m) {
       loot = takeLoot(tile.res, carryOf(r.aLeft));
       tile.troops = {}; tile.respawnAt = S.time + CAMP_RESPAWN; tile.scouted = null;
       S.stats.camps++;
-      note = 'The camp is burned out. Raiders will drift back in a few minutes.';
+      note = 'The camp is burned out. Raiders will drift back in time.';
     }
   } else if (kind === 'city') {
     lord.troops = r.dLeft; lord.towers = r.fortsLeft.tower || 0;
@@ -644,17 +587,21 @@ function resolveAttack(m) {
       note = `${lord.name} held the walls — and now knows your banner.`;
     }
     if (pact) note += ` ${pact.lord.name}'s host fought beside yours${win ? ' and took a third of the plunder' : ''}.`;
-    lord.revengeAt = S.time + rand(60000, 150000);
+    lord.revengeAt = S.time + rand(60000, 150000) * SLOW;
   } else {
     tile.troops = r.dLeft;
     if (win) {
-      loot = takeLoot(campLoot(tile.lvl, 0.3), carryOf(r.aLeft));
+      if (!rival) loot = takeLoot(campLoot(tile.lvl, 0.3), carryOf(r.aLeft));
       tile.scouted = null;
       if (S.landIdx.length < bLevel('keep')) {
-        tile.owner = 'player'; tile.troops = {}; tile.respawnAt = 0;
+        tile.owner = 'player'; tile.troops = {}; tile.respawnAt = 0; tile.capAt = S.time;
         S.landIdx.push(tIdx(m.tx, m.ty));
         S.stats.lands++;
         note = `The land is yours: +${Math.round(LAND_BONUS * tile.lvl * 100)}% ${RES_INFO[LANDS[tile.t].res].name.toLowerCase()} production.`;
+        if (rival) note += ` You drove ${rival.name}'s people off it.`;
+        if (S.mp) Net.claim(tIdx(m.tx, m.ty));
+      } else if (rival) {
+        note = `Your Keep is too small to hold another land, so ${rival.name}'s flag still flies there. Raise the Keep to claim more.`;
       } else {
         tile.troops = {}; tile.respawnAt = S.time + CAMP_RESPAWN;
         note = 'The defenders are scattered, but your Keep is too small to hold another land. Raise the Keep to claim more.';
@@ -676,6 +623,7 @@ function resolveAttack(m) {
 
 function resolveScout(m) {
   const tile = tileAt(m.tx, m.ty), n = m.troops.scout || 0;
+  if (tile.t === 'seat') return S.mp && m.foe ? Net.arrive(m) : sendReturn(m, m.troops, {});
   let name, lvl, troops, res = null, wall = 0, towers = 0, lord = null;
   if (tile.t === 'city') {
     lord = lordById(tile.lord); name = lord.city; lvl = lord.lvl; troops = lord.troops; res = lord.res;
@@ -787,7 +735,7 @@ function launchRaid(lord, o) {
   // high walls bring out the rams, and a wall full of towers brings trebuchets
   if (S.wall.level >= 4 && (o.power || lord.lvl >= 4)) troops.ram = Math.max(1, Math.round(S.wall.level * rand(0.6, o.power ? 2.4 : 1.6)));
   if (o.power && S.wall.forts.tower >= 8) troops.treb = Math.round(S.wall.forts.tower / 6);
-  const dur = o.dur || Math.max(75000, distHome(lord.x, lord.y) / 6 * 60000);
+  const dur = o.dur || Math.max(75000, distHome(lord.x, lord.y) / 6 * 60000) * SLOW;      // the further off they live, the longer the road
   const m = { id: S.seq++, kind: 'raid', who: lord.id, fx: lord.x, fy: lord.y, tx: HOME_X, ty: HOME_Y, start: S.time, end: S.time + dur, troops, seen: false };
   if (o.league) m.league = true;
   if (o.defied) m.defied = true;
@@ -795,11 +743,21 @@ function launchRaid(lord, o) {
   if (!o.league && !o.defied && lord.trait === 'honour' && Math.random() < 0.6) sendHerald(lord, m);
   return m;
 }
+/* How far a house's arm reaches, in leagues: a hedge lord troubles only its neighbours, a great house can strike
+   across a third of the island. */
+const lordReach = l => 7 + 1.5 * l.lvl;
+/* How much a lord minds you, for the distance between you: 1 on your doorstep, fading toward the end of their
+   reach and nothing beyond it. War, or a wrong to avenge, lengthens the arm (stretch). */
+function nearness(l, stretch) {
+  const d = distHome(l.x, l.y), r = lordReach(l) * (stretch || 1);
+  return d >= r ? 0 : Math.pow(1 - d / r, 1.5);
+}
 function pickRaider() {
   const c = S.lords.filter(l => hostileTo(l) && S.time >= (l.peaceUntil || 0) && !leagueHas(l));   // paid-off lords keep their word; League lords march with the League
   if (!c.length) return null;
+  // Nobody marches the length of the island to raid a stranger: each lord weighs the road to you against their own reach.
   const w = c.map(l => {
-    let x = 1 / (distHome(l.x, l.y) + 2);
+    let x = nearness(l, stanceTo(l) === 'war' ? 1.5 : 1);
     if (stanceTo(l) === 'war') x *= 5;
     if (l.att < -20) x *= 3;
     const a = l.al && alById(l.al);
@@ -807,12 +765,14 @@ function pickRaider() {
     if (a && a.temper === 'peaceful') x *= 0.35;
     return x;
   });
-  let roll = Math.random() * w.reduce((s, x) => s + x, 0);
-  for (let i = 0; i < c.length; i++) { roll -= w[i]; if (roll <= 0) return c[i]; }
-  return c[c.length - 1];
+  const sum = w.reduce((s, x) => s + x, 0);
+  if (!(sum > 0)) return null;                        // nobody hostile lives near enough to bother
+  let roll = Math.random() * sum;
+  for (let i = 0; i < c.length; i++) { roll -= w[i]; if (w[i] > 0 && roll <= 0) return c[i]; }
+  return c[w.lastIndexOf(Math.max(...w))];
 }
 function scheduleNextRaid() {
-  let base = rand(300000, 540000);
+  let base = rand(300000, 540000) * SLOW * 0.85;
   base *= S.player.al ? 1.3 : 0.8;
   if (S.player.al && S.alliances.some(a => relation(S.player.al, a.id) === 'war')) base *= 0.75;
   S.nextRaidAt = S.time + base;
@@ -837,18 +797,23 @@ function allyFlavor() {
 }
 function aiTick() {
   const me = power();
+  S.aiN = (S.aiN || 0) + 1;
+  const mend = S.aiN % SLOW === 0;                    // the houses grow, re-arm and cool their tempers at the world's slower pace
   for (const l of S.lords) {
-    l.lvl = Math.min(10, l.lvl + 0.0006 + (lordPower(l) < me * 0.6 ? 0.0012 : 0));   // houses in your shadow arm faster
-    const full = lordTroops(l.lvl);
-    for (const u in full) l.troops[u] = Math.min(full[u], (l.troops[u] || 0) + Math.max(1, Math.ceil(full[u] * 0.012)));
-    const fr = campLoot(l.lvl, 3);
-    for (const r in fr) l.res[r] = Math.min(fr[r], (l.res[r] || 0) + fr[r] * 0.01);
-    if (l.towers < Math.round(l.lvl * 2) && Math.random() < 0.1) l.towers++;
-    if (l.att < l.base) l.att = Math.min(l.base, l.att + 0.15);
-    else if (l.att > l.base + 1 && stanceTo(l) !== 'ally') l.att -= 0.03;             // goodwill fades unless you keep it up
+    if (mend) {
+      l.lvl = Math.min(10, l.lvl + 0.0006 + (lordPower(l) < me * 0.6 && nearness(l, 2) > 0 ? 0.0012 : 0));   // houses in your shadow arm faster
+      const full = lordTroops(l.lvl);
+      for (const u in full) l.troops[u] = Math.min(full[u], (l.troops[u] || 0) + Math.max(1, Math.ceil(full[u] * 0.012)));
+      const fr = campLoot(l.lvl, 3);
+      for (const r in fr) l.res[r] = Math.min(fr[r], (l.res[r] || 0) + fr[r] * 0.01);
+      if (l.towers < Math.round(l.lvl * 2) && Math.random() < 0.1) l.towers++;
+      if (l.att < l.base) l.att = Math.min(l.base, l.att + 0.15);
+      else if (l.att > l.base + 1 && stanceTo(l) !== 'ally') l.att -= 0.03;           // goodwill fades unless you keep it up
+    }
     if (l.revengeAt && S.time >= l.revengeAt) {
       l.revengeAt = 0;
-      if (hostileTo(l) && S.time >= (l.peaceUntil || 0)) launchRaid(l);
+      // a wronged lord will ride a long way to answer it, but not the length of the island
+      if (hostileTo(l) && S.time >= (l.peaceUntil || 0) && nearness(l, 2.5) > 0) launchRaid(l);
     }
   }
   for (const t of S.map) {
@@ -860,7 +825,7 @@ function aiTick() {
   if (S.time >= S.truceUntil) {
     if (!S.truceOver) {
       S.truceOver = true;
-      S.nextRaidAt = S.time + rand(50000, 110000);
+      S.nextRaidAt = S.time + rand(50000, 110000) * SLOW;
       toast('🕊 The newcomer\'s truce has ended. Other lords may now march on you.', 'bad');
       sysLog('The truce has ended. Your city can now be attacked.');
     } else if (S.time >= S.nextRaidAt) {
@@ -1027,11 +992,11 @@ function requestReinforcements() {
     const troops = {};
     for (const u in l.troops) if (u !== 'scout') { const c = Math.round(l.troops[u] * 0.2); if (c > 0) troops[u] = c; }
     if (!countTroops(troops)) continue;
-    const dur = Math.max(15000, distHome(l.x, l.y) / 11 * 60000);
+    const dur = Math.max(15000, distHome(l.x, l.y) / 11 * 60000) * SLOW;
     S.marches.push({ id: S.seq++, kind: 'reinforce', who: l.id, fx: l.x, fy: l.y, tx: HOME_X, ty: HOME_Y, start: S.time, end: S.time + dur, troops });
     lordSay('ally', l, `Riding for ${S.city.name} now. Hold the gate.`);
   }
-  S.cd.reinforce = S.time + 4 * 60000;
+  S.cd.reinforce = S.time + 4 * 60000 * SLOW;
   toast('🛡 Your allies are sending troops.', 'good');
   return OK;
 }
@@ -1043,11 +1008,11 @@ function requestAid() {
   for (const l of helpers) {
     const k = Math.round(l.lvl);
     const loot = { food: 300 * k, wood: 300 * k, stone: 150 * k, iron: 120 * k };
-    const dur = Math.max(15000, distHome(l.x, l.y) / 8 * 60000);
+    const dur = Math.max(15000, distHome(l.x, l.y) / 8 * 60000) * SLOW;
     S.marches.push({ id: S.seq++, kind: 'aid', who: l.id, fx: l.x, fy: l.y, tx: HOME_X, ty: HOME_Y, start: S.time, end: S.time + dur, troops: {}, loot });
   }
   lordSay('ally', helpers[0], 'Wagons are on the road to you.');
-  S.cd.aid = S.time + 5 * 60000;
+  S.cd.aid = S.time + 5 * 60000 * SLOW;
   toast('📦 Supply trains are on their way.', 'good');
   return OK;
 }
@@ -1057,6 +1022,7 @@ function sendChat(ch, text) {
   if (ch === 'ally' && !S.player.al) return fail('Join an alliance to use alliance chat.');
   if (ch !== 'ally') ch = 'world';
   pushChat(ch, playerTag(), text, 'me', '#f3d488');
+  if (S.mp && ch === 'world') Net.say(text);            // the other players hear it too
   chatReply(ch, text);
 }
 function abandonLand(x, y) {
@@ -1064,6 +1030,7 @@ function abandonLand(x, y) {
   if (!t || t.owner !== 'player') return fail('That land is not yours.');
   t.owner = null; t.troops = campTroops(t.lvl, 0.6); t.scouted = null;
   S.landIdx = S.landIdx.filter(k => k !== i);
+  if (S.mp) Net.release(i);
   toast('You have given up the land.', '');
   return OK;
 }
@@ -1123,9 +1090,10 @@ function processStep(step) {
   checkQuest();
 }
 function tick(realMs) {
+  if (S && S.mp && S.speed !== 1) S.speed = 1;          // on a server nobody can stop the clock
   if (!S || !S.speed) return;
   // A tab left in the background is only woken now and then, so a long gap is played through rather than lost.
-  let remain = Math.min(Math.min(realMs, 900000) * (TESTING ? S.speed : Math.min(S.speed, 1)), 900000);
+  let remain = Math.min(Math.min(realMs, 900000) * (TESTING && !S.mp ? S.speed : Math.min(S.speed, 1)), 900000);
   while (remain > 0) {
     const step = Math.min(remain, 500);
     remain -= step;
@@ -1141,16 +1109,26 @@ function save() {
   if (!S) return;
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch (e) { /* storage unavailable */ }
 }
+/* Make a state the game being played, and tell the rest of the game how big its world is and where home lies. */
+function adopt(st) {
+  S = st;
+  setWorld(S.mw, S.mh, S.city.x, S.city.y);
+  return S;
+}
 function load() {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return false;
     const st = JSON.parse(raw);
     if (!st || st.v !== 1 || !st.map || !st.lords) return false;
-    S = migrate(st);
-    if (!TESTING && S.speed > 1) S.speed = 1;
+    if (!st.mw) {                                     // begun on the first, smaller island: keep that save aside, then let the island grow around it
+      try { localStorage.setItem(SAVE_KEY + '.first-island', raw); } catch (e) { /* no room for the spare copy */ }
+      try { growWorld(st); } catch (e) { st.mw = 25; st.mh = 25; st.seat = -1; }
+    }
+    adopt(migrate(st));
+    if ((!TESTING || S.mp) && S.speed > 1) S.speed = 1;
     return true;
   } catch (e) { return false; }
 }
-function newGame() { S = newState(); }
+function newGame(o) { adopt(newState(o)); }
 function wipeSave() { try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* ignore */ } }

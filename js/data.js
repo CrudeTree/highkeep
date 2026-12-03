@@ -42,8 +42,12 @@ const keepArt = lvl => KEEP_STAGES[cityTier(Math.max(1, lvl)) - 1][0];
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-/* ---------- world ---------- */
-const MAP_W = 25, MAP_H = 25, HOME_X = 12, HOME_Y = 12;
+/* ---------- world ----------
+   The island is sized for ten cities, each with country of its own, set in a ring around the heartland.
+   A game remembers the size of its own world and where its city stands, so these four are set as a game is opened. */
+const WORLD_SIZE = 71, SEATS = 10;
+let MAP_W = WORLD_SIZE, MAP_H = WORLD_SIZE, HOME_X = 35, HOME_Y = 35;
+function setWorld(w, h, hx, hy) { MAP_W = w; MAP_H = h; HOME_X = hx; HOME_Y = hy; }
 
 const RES = ['food', 'wood', 'stone', 'iron', 'gold'];
 const RES_INFO = {
@@ -68,8 +72,10 @@ const COST_GROWTH = 1.6, TIME_GROWTH = 1.5, MAX_LEVEL = 10;
 /* The copy opened straight from this computer keeps its testing tools: faster time and free supplies.
    A copy played from a web link runs at one speed for everybody. */
 const TESTING = typeof location !== 'undefined' && location.protocol === 'file:';
-/* How long work takes, against the first demo: building, research, training and wall works all take half as long again. */
-const PACE = 1.5;
+/* How long things take. PACE stretches the work inside the walls: building, studies, training and wall works.
+   SLOW stretches the road and the world: every march, the truce, how often raiders come, how fast rival houses
+   recover. TEMPO stretches the comings and goings of envoys. */
+const PACE = 4.5, SLOW = 3, TEMPO = 2;
 const dwellPop  = l => Math.round(60 * l * Math.pow(1.1, l - 1));
 const storePer  = l => Math.round(3000 * l * (1 + l * 0.12));
 const fieldProd = l => Math.round(50 * l * Math.pow(1.1, l - 1));
@@ -303,10 +309,24 @@ const LORD_NAMES = [
   'Aldric Vane', 'Maelis Thorn', 'Corwin Ashdown', 'Ysolde Marr', 'Bram Hollow', 'Tavish Greaves',
   'Sera Blackwater', 'Odran Fell', 'Lysa Wren', 'Garrick Stone', 'Hesper Dunmore', 'Roderic Hale',
   'Ilva Starling', 'Dunstan Crowe', 'Merrow Kest', 'Elowen Brack',
+  'Cedric Marlowe', 'Anwen Roke', 'Hale Thackeray', 'Isolde Venn', 'Osric Tallow', 'Brenna Sedge',
+  'Wystan Crane', 'Nerys Holt', 'Godric Pell', 'Tamsin Rook', 'Ewan Darrow', 'Rhosyn Vale',
+  'Lucan Brandt', 'Maren Lisle', 'Torin Shaw', 'Edda Quill', 'Halvard Reeve', 'Sunniva Glass',
+  'Piers Langley', 'Oriel Fenn', 'Baldric Stroud', 'Linnet Harrow', 'Cuthbert Mose', 'Avice Pryde',
+  'Emeric Sable', 'Rowena Tarn', 'Kenric Moss', 'Githa Lorne', 'Alaric Dray', 'Sabine Whitlock',
+  'Leofric Bane', 'Mirabel Cort', 'Ansel Wick', 'Thora Kemble', 'Jorund Slate', 'Petra Voss',
+  'Hamon Reddick', 'Elspeth Gorse', 'Radulf Marsh', 'Celyn Ayre', 'Osmund Trask', 'Wenna Cardew',
+  'Ivo Sarn', 'Mathilde Brome', 'Hobb Carrow', 'Sigrun Dale', 'Tobias Welk', 'Annora Flint',
 ];
 const CITY_NAMES = [
   'Thornwick', 'Greyfen', 'Aldermoor', 'Stagholm', 'Emberfall', 'Wolfmere', 'Cinderby', 'Oakenshaw',
   'Saltmarch', 'Kestrel Rock', 'Dunmere', 'Harrowfield', 'Mistral Ford', 'Briarhold', 'Ravenmoot', 'Coldwater',
+  'Marrowgate', 'Elmstead', 'Hawksworth', 'Fenwick Cross', 'Ironvale', 'Larchmont', 'Stonebeck', 'Wyrmscar',
+  'Hollowell', 'Reedham', 'Garnet Hill', 'Lowmoor', 'Tallowfield', 'Brackenridge', 'Sorrel Bay', 'Whitcombe',
+  'Nettlebank', 'Varn Hollow', 'Crowsnest', 'Hartwell', 'Glassmere', 'Pellbridge', 'Ashcombe', 'Durnholt',
+  'Sedgewick', 'Quarrow', 'Millbrook', 'Tarnside', 'Vellhaven', 'Orchard Keep', 'Rookfell', 'Tapergate',
+  'Dapplewood', 'Skerry Point', 'Windlemere', 'Barrowmere', 'Foxholt', 'Lindenwatch', 'Greywater', 'Hobsgate',
+  'Morrow Fen', 'Cairnfold', 'Sablecliff', 'Underhay', 'Yewbarrow', 'Kingsmead', 'Petrel Sound', 'Embercroft',
 ];
 const PLAYER_CITY_NAMES = ['Highkeep', 'Larkspur Hold', 'Ambervale', 'Wintermere', 'Fallowgate'];
 

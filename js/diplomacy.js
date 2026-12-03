@@ -22,10 +22,10 @@ const TRAIT_BY_AL = {
   a2: ['honour', 'honour', 'warlike', 'cautious', 'schemer'],
   a3: ['cautious', 'cautious', 'greedy', 'honour', 'schemer'],
 };
-const ENVOY_LIFE = 150000;      // how long an unanswered envoy waits at the gate (game time)
+const ENVOY_LIFE = 150000 * TEMPO;      // how long an unanswered envoy waits at the gate (game time)
 
 /* ---------- small helpers ---------- */
-const mins = m => m * 60000;
+const mins = m => m * 60000 * TEMPO;     // every wait in the dealings between lords is counted in these
 const hashStr = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; };
 const round50 = n => Math.max(50, Math.round(n / 50) * 50);
 const resName = r => RES_INFO[r].name.toLowerCase();
@@ -43,7 +43,7 @@ function migrate(st) {
   st.envoys = st.envoys || [];
   st.deals = st.deals || [];
   st.replies = st.replies || [];
-  st.dip = Object.assign({ next: st.time + 150000, last: '', lastLord: '', greets: 0, never: {}, driftAt: st.time + mins(8), force: null }, st.dip || {});
+  st.dip = Object.assign({ next: st.time + 150000 * TEMPO, last: '', lastLord: '', greets: 0, never: {}, driftAt: st.time + mins(8), force: null }, st.dip || {});
   st.league = Object.assign({ state: 'quiet', lead: null, members: [], all: [], resolve: 0, wave: 0, nextAt: 0, cool: 0, yielded: 0, gen: 0, readyAt: 0 }, st.league || {});
   for (const l of st.lords) {
     if (!TRAITS[l.trait]) { const pool = TRAIT_BY_AL[l.al] || TRAIT_KEYS; l.trait = pool[hashStr(l.name + l.city) % pool.length]; }
@@ -475,11 +475,11 @@ const ENVOYS = {
         regard(l, l.trait === 'warlike' ? 4 : -6, 'You dared them to come and take their tribute');
         return { said: tone(l, 'defied'), notes: ['Their host is already on the road. Break it at your walls and they will think twice before asking again.'] };
       }
-      l.revengeAt = S.time + rand(15000, 45000);
+      l.revengeAt = S.time + rand(15000, 45000) * SLOW;
       regard(l, -4, 'You refused them tribute');
       return { said: tone(l, 'threat'), notes: ['Expect their army before long.'] };
     },
-    ignore(l) { l.demandAt = S.time + mins(9); l.revengeAt = S.time + rand(15000, 45000); regard(l, -4, 'You ignored their demand for tribute'); },
+    ignore(l) { l.demandAt = S.time + mins(9); l.revengeAt = S.time + rand(15000, 45000) * SLOW; regard(l, -4, 'You ignored their demand for tribute'); },
   },
 
   herald: {
@@ -858,7 +858,7 @@ function demandTribute(id) {
     return OK;
   }
   regard(l, -9, 'You demanded tribute from them');
-  if (l.trait === 'warlike' || Math.random() < 0.4) l.revengeAt = S.time + rand(20000, 60000);
+  if (l.trait === 'warlike' || Math.random() < 0.4) l.revengeAt = S.time + rand(20000, 60000) * SLOW;
   toast(`${l.name} laughed at your demand.`, 'bad');
   lordSay('world', l, fillSay(pick(['{home} wants tribute from {city}. come and collect it, {p}', 'tribute. from me. {p} has lost their wits']), l));
   return { ok: false };
@@ -870,7 +870,7 @@ function askFavour(id) {
   if (S.time < (l.favourAt || 0)) return fail(`${l.name} has only just sent you wagons.`);
   l.favourAt = S.time + mins(8);
   const k = Math.max(1, Math.round(l.lvl)), loot = { food: 200 * k, wood: 200 * k, stone: 100 * k, iron: 80 * k };
-  const dur = Math.max(15000, distHome(l.x, l.y) / 8 * 60000);
+  const dur = Math.max(15000, distHome(l.x, l.y) / 8 * 60000) * SLOW;
   S.marches.push({ id: S.seq++, kind: 'aid', who: l.id, fx: l.x, fy: l.y, tx: HOME_X, ty: HOME_Y, start: S.time, end: S.time + dur, troops: {}, loot });
   regard(l, -6, 'You asked them for supplies');
   toast(`📦 ${l.name} is sending wagons.`, 'good');
@@ -920,7 +920,7 @@ function leagueWar() {
   const G = S.league, lead = lordById(G.lead);
   if (G.state === 'war' || !lead) return;
   G.state = 'war'; G.resolve = 100; G.wave = 0; G.all = G.members.slice();
-  G.nextAt = S.time + rand(80000, 130000);
+  G.nextAt = S.time + rand(80000, 130000) * SLOW;
   pushChat('world', '📣', `The League of the Marches — ${G.members.length} houses under ${lead.name} — has declared war on ${S.player.name}.`, 'news');
   toast('⚔ The League of the Marches has declared war on you.', 'bad');
   sysLog('The League of the Marches has declared war on you.');
@@ -947,7 +947,7 @@ function leagueWave() {
   const n = hosts.length, cap = LEAGUE_HOST_CAP[n] || 0.5;
   const share = Math.min(cap, LEAGUE_WAVES[w][1] / n * (1 + 0.04 * Math.min(G.gen, 3)));
   const each = Math.max(60, Math.max(playerDefensePower(), armyPower(allPlayerTroops()) * 0.8) * share);
-  const dur = Math.max(100000, Math.max(...hosts.map(l => distHome(l.x, l.y))) / 6 * 60000);
+  const dur = Math.max(100000, Math.max(...hosts.map(l => distHome(l.x, l.y))) / 6 * 60000) * SLOW;
   hosts.forEach((l, i) => { const m = launchRaid(l, { power: each, dur: dur + i * 6000, league: true }); if (m) m.heralded = true; });
   G.nextAt = S.time + dur + rand(mins(4), mins(6.5));
   pushChat('world', '📣', `The League marches: ${hosts.map(l => l.name).join(', ')} have taken the road to ${S.city.name}.`, 'news');
@@ -978,7 +978,9 @@ function leagueTick() {
     if (!((S.quest.idx >= QUESTS.length || bLevel('keep') >= 7) && power() >= 2000)) return;
     if (!G.readyAt) { G.readyAt = S.time + mins(3); return; }
     if (S.time < G.readyAt) return;
-    const foes = S.lords.filter(l => hostileTo(l) && l.att < 25).sort((a, b) => lordPower(b) - lordPower(a));
+    // The League is made of the houses that can reach you: the strongest of them lead it, and nobody joins from the far side of the island.
+    const pull = l => lordPower(l) * nearness(l, 1.25);
+    const foes = S.lords.filter(l => hostileTo(l) && l.att < 25 && pull(l) > 0).sort((a, b) => pull(b) - pull(a));
     if (foes.length < 3) { G.cool = S.time + mins(5); return; }
     G.lead = foes[0].id; G.members = foes.slice(0, 7).map(l => l.id);
     G.state = 'warned';
@@ -1142,7 +1144,10 @@ function diploTick() {
   const c = [];
   for (const l of S.lords) {
     if (S.envoys.some(e => e.lord === l.id)) continue;
-    const near = 1.5 - Math.min(1, distHome(l.x, l.y) / 14);
+    // Lords deal with their neighbours. Beyond sixteen leagues only your own allies, and the heads of the alliances, send word.
+    let near = clamp(1.6 - distHome(l.x, l.y) / 10, 0, 1.5);
+    if (!near && (stanceTo(l) === 'ally' || (l.al && alLeader(alById(l.al)) === l))) near = 0.3;
+    if (!near) continue;
     for (const k in ENVOYS) {
       const K = ENVOYS[k];
       if (!K.w) continue;
