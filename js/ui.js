@@ -1,9 +1,9 @@
 'use strict';
 /* ============================================================
    Highkeep — interface.
-   Every panel is rendered to an HTML string and only swapped
-   into the page when that string changes; countdowns and
-   progress bars are patched in place on each frame.
+   Every panel is rendered to an HTML string; when that string
+   changes, only the parts of the page that differ are updated.
+   Countdowns and progress bars are patched in place each frame.
    ============================================================ */
 
 const UI = { view: 'city', modal: null, chatTab: 'world', alTab: 'members', sel: {}, heard: {}, told: {}, marketAmt: 500, handled: false, chatJump: true,
@@ -32,6 +32,10 @@ const fmtDur = ms => { const s = Math.max(1, Math.round(ms / 1000)); return s < 
 const fmtAgo = ms => { const s = Math.floor(ms / 1000); return s < 60 ? 'just now' : s < 3600 ? Math.floor(s / 60) + ' min ago' : Math.floor(s / 3600) + ' h ago'; };
 const nameOf = u => (UNITS[u] || FORTS[u] || {}).name || u;
 
+/* Put a panel's new markup on screen. Only the parts that differ are changed: the pictures stay put, a button stays the
+   same button under the finger pressing it, and the number box being typed in keeps its keyboard. Throwing the whole
+   panel away and drawing it again made a phone flicker, and it dropped an open keyboard and brought it back. */
+const PARSE = document.createElement('template');
 function setHTML(el, html) {
   if (el.__html === html) return false;
   const act = document.activeElement;
@@ -42,14 +46,40 @@ function setHTML(el, html) {
   }
   const scrolls = {};
   el.querySelectorAll('[data-scroll]').forEach(n => { scrolls[n.dataset.scroll] = n.scrollTop; });
-  el.innerHTML = html;
+  PARSE.innerHTML = html;
+  morph(el, PARSE.content);
   el.__html = html;
-  el.querySelectorAll('[data-scroll]').forEach(n => { if (scrolls[n.dataset.scroll] != null) n.scrollTop = scrolls[n.dataset.scroll]; });
-  if (fid) {
+  el.querySelectorAll('[data-scroll]').forEach(n => { const s = scrolls[n.dataset.scroll]; if (s != null && n.scrollTop !== s) n.scrollTop = s; });
+  if (fid && document.activeElement !== act) {        // the box had to be replaced after all: the new one takes the cursor
     const n = document.getElementById(fid);
     if (n) { n.focus(); try { n.setSelectionRange(ss, se); } catch (e) { /* ignore */ } }
   }
   return true;
+}
+/* Make the children of `live` match those of `want`, keeping every node that is still the same kind of thing. */
+function morph(live, want) {
+  let a = live.firstChild, b = want.firstChild;
+  while (b) {
+    const next = b.nextSibling;
+    if (!a) live.appendChild(b);
+    else if (sameKind(a, b)) { patchNode(a, b); a = a.nextSibling; }
+    else { const after = a.nextSibling; live.replaceChild(b, a); a = after; }
+    b = next;
+  }
+  while (a) { const after = a.nextSibling; live.removeChild(a); a = after; }
+}
+/* An element with another tag, id or input type is a different thing, and is replaced rather than changed into it. */
+const sameKind = (a, b) => a.nodeType === b.nodeType && a.nodeName === b.nodeName &&
+  (a.nodeType !== 1 || (a.namespaceURI === b.namespaceURI && a.id === b.id && a.getAttribute('type') === b.getAttribute('type')));
+function patchNode(a, b) {
+  if (a.nodeType !== 1) { if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue; return; }
+  for (let i = a.attributes.length - 1; i >= 0; i--) {
+    const t = a.attributes[i];
+    if (!b.hasAttributeNS(t.namespaceURI, t.localName)) a.removeAttributeNS(t.namespaceURI, t.localName);
+  }
+  for (const t of b.attributes) if (a.getAttributeNS(t.namespaceURI, t.localName) !== t.value) a.setAttributeNS(t.namespaceURI, t.name, t.value);
+  if (a.nodeName === 'INPUT') { const v = b.getAttribute('value') || ''; if (a.value !== v) a.value = v; }   // what is typed lives in the box, not in its markup
+  morph(a, b);
 }
 
 /* ============================================================
