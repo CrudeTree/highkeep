@@ -6,35 +6,68 @@
 
 const MapView = {
   cv: null, ctx: null, z: 0.42, cam: { x: 0, y: 0 }, w: 0, h: 0,
-  sel: null, hover: null, drag: null, needCenter: true, img: {},
+  sel: null, hover: null, drag: null, pts: new Map(), pinch: null, slide: null, want: 0, needCenter: true, img: {},
 
   init() {
     const cv = this.cv = $('#mapCanvas');
     this.ctx = cv.getContext('2d');
     const pos = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    // Two fingers pinch: the map grows or shrinks about the point between them, and follows them as they move.
+    const span = () => {
+      const [a, b] = [...this.pts.values()], r = cv.getBoundingClientRect();
+      return { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2 - r.left, y: (a.y + b.y) / 2 - r.top };
+    };
     cv.addEventListener('pointerdown', e => {
       if (e.button !== 0) return;
       try { cv.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointer */ }
-      this.drag = { x: e.clientX, y: e.clientY, cx: this.cam.x, cy: this.cam.y, moved: false };
+      if (e.isPrimary) this.pts.clear();
+      this.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      this.slide = null;
+      if (this.pts.size > 2) return;
+      if (this.pts.size === 2) { this.drag = null; this.pinch = span(); return; }
+      this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, cx: this.cam.x, cy: this.cam.y, moved: false };
     });
     cv.addEventListener('pointermove', e => {
-      if (this.drag) {
+      const pt = this.pts.get(e.pointerId);
+      if (pt) { pt.x = e.clientX; pt.y = e.clientY; }
+      if (this.pinch) {
+        if (this.pts.size < 2) return;
+        const a = this.pinch, b = span();
+        this.cam.x -= (b.x - a.x) / this.z; this.cam.y -= (b.y - a.y) / this.z;
+        if (a.d > 8 && b.d > 8) this.zoom(b.d / a.d, b.x, b.y); else this.clampCam();
+        this.pinch = b;
+      } else if (this.drag) {
+        if (this.drag.id !== e.pointerId) return;
         const dx = e.clientX - this.drag.x, dy = e.clientY - this.drag.y;
-        if (Math.abs(dx) + Math.abs(dy) > 6) this.drag.moved = true;
+        if (Math.abs(dx) + Math.abs(dy) > (e.pointerType === 'mouse' ? 6 : 10)) this.drag.moved = true;
         if (this.drag.moved) { this.cam.x = this.drag.cx - dx / this.z; this.cam.y = this.drag.cy - dy / this.z; this.clampCam(); }
       } else {
         const p = pos(e);
         this.hover = this.tileAtPx(p[0], p[1]);
       }
     });
-    cv.addEventListener('pointerup', e => {
+    const up = e => {
+      this.pts.delete(e.pointerId);
+      if (this.pinch) {                               // one finger of a pinch lifts: the other carries on as a drag, never as a tap
+        if (this.pts.size >= 2) { this.pinch = span(); return; }
+        this.pinch = null;
+        const left = [...this.pts.entries()][0];
+        this.drag = left ? { id: left[0], x: left[1].x, y: left[1].y, cx: this.cam.x, cy: this.cam.y, moved: true } : null;
+        return;
+      }
       const d = this.drag;
+      if (d && d.id !== e.pointerId) return;
       this.drag = null;
-      if (!d || d.moved) return;
+      if (!d || d.moved || e.type !== 'pointerup') return;
       const p = pos(e), t = this.tileAtPx(p[0], p[1]);
-      if (t) { this.sel = t; Bus.emit('ui'); }
-    });
-    cv.addEventListener('pointercancel', () => { this.drag = null; });
+      if (!t) return;
+      if (e.pointerType !== 'mouse') UI.handled = true;   // a finger's tap is dealt with here, so no click lands on the panel that opens under it
+      this.sel = t;
+      Bus.emit('ui');
+      this.reveal(true);
+    };
+    cv.addEventListener('pointerup', up);
+    cv.addEventListener('pointercancel', up);
     cv.addEventListener('pointerleave', () => { this.hover = null; });
     cv.addEventListener('wheel', e => {
       e.preventDefault();
@@ -79,7 +112,23 @@ const MapView = {
   center(x, y) {
     const p = this.at(x, y);
     this.cam.x = p[0]; this.cam.y = p[1];
+    this.slide = null;
     this.clampCam();
+  },
+  /* On a phone the panel about the chosen tile covers part of the map, so the map moves until the tile shows clear of it.
+     Asked for here, done on the next drawing, once that panel has been laid out. */
+  reveal(smooth) { this.want = smooth ? 2 : 1; },
+  settle(smooth) {
+    const box = $('#tileInfo');
+    if (!UI.phone || !this.sel || !box) return;
+    const p = this.at(this.sel.x, this.sel.y), X = this.sx(p[0]), Y = this.sy(p[1]);
+    let dx = 0, dy = 0;
+    if (UI.land) { const min = Math.min(box.offsetWidth + 70, this.w * 0.7); if (X < min) dx = X - min; }
+    else { const max = Math.max(70, this.h - box.offsetHeight - 64); if (Y > max) dy = Y - max; }
+    if (!dx && !dy) return;
+    const x1 = this.cam.x + dx / this.z, y1 = this.cam.y + dy / this.z;
+    if (smooth) this.slide = { x0: this.cam.x, y0: this.cam.y, x1, y1, t0: performance.now() };
+    else { this.cam.x = x1; this.cam.y = y1; }
   },
   /* The camera may roam as far as the picture of the island reaches, and pull back until that picture just fills the view. */
   limits() {
@@ -145,7 +194,13 @@ const MapView = {
     }
     this.w = w; this.h = h;
     if (this.needCenter) { this.needCenter = false; this.center(HOME_X, HOME_Y); }
-    else this.clampCam();
+    if (this.want) { const smooth = this.want > 1; this.want = 0; this.settle(smooth); }
+    if (this.slide) {                                 // gliding to where the chosen tile can be seen
+      const s = this.slide, k = Math.min(1, (performance.now() - s.t0) / 240), e = 1 - Math.pow(1 - k, 3);
+      this.cam.x = s.x0 + (s.x1 - s.x0) * e; this.cam.y = s.y0 + (s.y1 - s.y0) * e;
+      if (k >= 1) this.slide = null;
+    }
+    this.clampCam();
     const ctx = this.ctx, z = this.z, tw = ART.tw * z, th = ART.th * z, now = performance.now();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.imageSmoothingQuality = 'high';

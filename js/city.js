@@ -107,8 +107,9 @@ function cityShowcase() {
 const CityView = {
   z: 1, cx: 0, cy: -70,                               // zoom (1 shows the whole city) and the point at the middle of the view
   k: 0, fit: 0, vw: 0, vh: 0, at: '',
-  press: null, nodes: {}, hot: null, walls: -1, pre: [],
+  press: null, pts: new Map(), pinch: null, homed: false, nodes: {}, hot: null, walls: -1, pre: [],
   CORE: { l: -1060, r: 1060, t: -790, b: 650 },       // the part of the picture, around the Keep, that has to fit in the view
+  NEAR: 0.36,                                         // on a phone: screen pixels for each pixel of the picture when the view first opens
 
   init() {
     const view = this.view = $('#view-city'), stage = this.stage = $('#cityStage'), g = ART.sprites.city;
@@ -123,21 +124,51 @@ const CityView = {
     }
 
     // A press that does not move is a click on whatever was under it; one that moves drags the view.
+    // Two fingers pinch: the view grows or shrinks about the point between them, and follows them as they move.
+    const span = () => {
+      const [a, b] = [...this.pts.values()], r = view.getBoundingClientRect();
+      return { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2 - r.left, y: (a.y + b.y) / 2 - r.top };
+    };
     view.addEventListener('pointerdown', e => {
       if (e.button !== 0 || e.target.closest('#cityTools')) return;
-      const hit = e.target.closest('.hit');
-      this.press = { x: e.clientX, y: e.clientY, cx: this.cx, cy: this.cy, moved: false, act: hit ? Object.assign({}, hit.dataset) : null };
+      if (e.isPrimary) this.pts.clear();
+      this.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
       try { view.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointer */ }
+      if (this.pts.size > 2) return;
+      if (this.pts.size === 2) { this.press = null; this.pinch = span(); view.classList.add('drag'); this.setHot(null); return; }
+      const hit = e.target.closest('.hit');
+      this.press = { id: e.pointerId, x: e.clientX, y: e.clientY, cx: this.cx, cy: this.cy, moved: false, act: hit ? Object.assign({}, hit.dataset) : null };
     });
     view.addEventListener('pointermove', e => {
+      const pt = this.pts.get(e.pointerId);
+      if (pt) { pt.x = e.clientX; pt.y = e.clientY; }
+      if (this.pinch) {
+        if (this.pts.size < 2) return;
+        const a = this.pinch, b = span();
+        this.cx -= (b.x - a.x) / this.k; this.cy -= (b.y - a.y) / this.k;
+        if (a.d > 8 && b.d > 8) this.zoom(b.d / a.d, b.x, b.y); else this.layout();
+        this.pinch = b;
+        return;
+      }
       const p = this.press;
-      if (!p) return;
+      if (!p || p.id !== e.pointerId) return;
       const dx = e.clientX - p.x, dy = e.clientY - p.y;
-      if (!p.moved && Math.abs(dx) + Math.abs(dy) > 6) { p.moved = true; view.classList.add('drag'); this.setHot(null); }
+      if (!p.moved && Math.abs(dx) + Math.abs(dy) > (e.pointerType === 'mouse' ? 6 : 10)) { p.moved = true; view.classList.add('drag'); this.setHot(null); }
       if (p.moved) { this.cx = p.cx - dx / this.k; this.cy = p.cy - dy / this.k; this.layout(); }
     });
     const up = e => {
+      this.pts.delete(e.pointerId);
+      if (this.pinch) {                               // one finger of a pinch lifts: the other carries on as a drag, never as a click
+        if (this.pts.size >= 2) { this.pinch = span(); return; }
+        this.pinch = null;
+        const left = [...this.pts.entries()][0];
+        this.press = left ? { id: left[0], x: left[1].x, y: left[1].y, cx: this.cx, cy: this.cy, moved: true, act: null } : null;
+        if (!left) view.classList.remove('drag');
+        UI.handled = true;
+        return;
+      }
       const p = this.press;
+      if (p && p.id !== e.pointerId) return;
       this.press = null;
       view.classList.remove('drag');
       if (!p) return;
@@ -169,13 +200,17 @@ const CityView = {
     this.hot = key;
   },
 
-  home() { this.z = 1; this.cx = 0; this.cy = (this.CORE.t + this.CORE.b) / 2; },
+  /* Where the view starts: the whole city on a wide screen; on a phone, close enough that every plot is big enough for a finger. */
+  homeZ() { return UI.phone && this.fit ? clamp(this.NEAR / this.fit, 1, Math.max(1, 1.05 / this.fit)) : 1; },
+  home() { this.z = 1; this.homed = false; this.cx = 0; this.cy = (this.CORE.t + this.CORE.b) / 2; },   // the zoom is settled at the next layout, when the size of the view is known
 
   /* Place the picture: scaled so the city fits, never showing past the picture's own edges. */
   layout() {
     const view = this.view, vw = view.clientWidth, vh = view.clientHeight, g = ART.sprites.city, C = this.CORE;
     if (!vw || !vh) return;
     const fit = Math.max(Math.min(vw / (C.r - C.l), vh / (C.b - C.t)), vw / g.w, vh / g.h);
+    this.fit = fit;
+    if (!this.homed) { this.homed = true; this.z = this.homeZ(); }
     this.z = clamp(this.z, 1, Math.max(1, 1.05 / fit));
     const k = fit * this.z, hx = vw / (2 * k), hy = vh / (2 * k);
     this.cx = clamp(this.cx, hx - g.ax, g.w - g.ax - hx);

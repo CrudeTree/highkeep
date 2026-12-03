@@ -6,7 +6,26 @@
    progress bars are patched in place on each frame.
    ============================================================ */
 
-const UI = { view: 'city', modal: null, chatTab: 'world', alTab: 'members', sel: {}, heard: {}, told: {}, marketAmt: 500, handled: false, chatJump: true };
+const UI = { view: 'city', modal: null, chatTab: 'world', alTab: 'members', sel: {}, heard: {}, told: {}, marketAmt: 500, handled: false, chatJump: true,
+  phone: false, land: false, sheet: null, tapDone: false };
+
+/* On a phone the same game is laid out for a thumb: tabs along the bottom, and the task list and the chat as
+   panels that slide over the scene (UI.sheet) instead of standing beside it. Held sideways (UI.land) the tabs move to the left edge. */
+const PHONE_MQ = window.matchMedia('(max-width: 700px), (max-height: 520px)');
+const LAND_MQ = window.matchMedia('(max-height: 520px) and (orientation: landscape)');
+function setMode() {
+  const was = UI.phone + '|' + UI.land;
+  UI.phone = PHONE_MQ.matches;
+  UI.land = UI.phone && LAND_MQ.matches;
+  document.body.classList.toggle('phone', UI.phone);
+  document.body.classList.toggle('land', UI.land);
+  if (!UI.phone) UI.sheet = null;
+  if (was !== UI.phone + '|' + UI.land) CityView.homed = false;   // the city picks its starting zoom again for the new shape
+}
+/* Short numbers for the narrow top bar: 9876, 12.3k, 123k, 1.23M. */
+/* The same instructions, worded for a finger. */
+const inTouch = s => !UI.phone ? s : s.replace(/\bClick\b/g, 'Tap').replace(/\bclick\b/g, 'tap').replace('Scroll to look closer', 'Pinch to look closer');
+const fmtK = n => { n = Math.floor(n); const a = Math.abs(n); return a < 1e4 ? String(n) : a < 99950 ? (n / 1e3).toFixed(1) + 'k' : fmt(n); };
 
 const num = v => { const n = parseInt(String(v == null ? '' : v).replace(/[^\d]/g, ''), 10); return isNaN(n) ? 0 : n; };
 const fmtDur = ms => { const s = Math.max(1, Math.round(ms / 1000)); return s < 60 ? s + 's' : fmtTime(ms); };
@@ -116,30 +135,56 @@ function initChrome() {
   document.title = TITLE;
 }
 function updateTop() {
-  const r = rates(), cap = storageCap();
+  const r = rates(), cap = storageCap(), f = UI.phone ? fmtK : fmt;
   for (const k of RES) {
     const rate = Math.round(r[k]), box = $('#res-' + k);
-    $('#rv-' + k).textContent = fmt(S.res[k]);
-    $('#rr-' + k).textContent = `${rate >= 0 ? '+' : ''}${fmt(rate)}/min`;
+    $('#rv-' + k).textContent = f(S.res[k]);
+    $('#rr-' + k).textContent = `${rate >= 0 ? '+' : ''}${f(rate)}${UI.phone ? '' : '/min'}`;
     box.classList.toggle('full', k !== 'gold' && S.res[k] >= cap);
     box.classList.toggle('neg', rate < 0);
     box.title = k === 'gold' ? 'Gold — taxes from your people' : `${RES_INFO[k].name} — storage ${fmt(cap)}${k === 'food' ? ` · troops eat ${fmt(r.upkeep)}/min` : ''}`;
   }
-  $('#rv-pop').textContent = fmt(S.pop);
-  $('#rr-pop').textContent = `of ${fmt(popCap())}`;
+  $('#rv-pop').textContent = f(S.pop);
+  $('#rr-pop').textContent = `of ${f(popCap())}`;
   $('#cityLabel').textContent = `${S.city.name} · ${S.player.name}${S.title ? ', ' + S.title : ''}`;
   setHTML($('#powerPill'), `${ico('i_power')}<span>${fmt(power())}</span>`);
   const tr = $('#truce'), on = S.time < S.truceUntil;
   tr.classList.toggle('hidden', !on);
-  if (on) setHTML(tr, `${ico('i_truce')}<span>Truce <b data-end="${S.truceUntil}"></b></span>`);
+  if (on) setHTML(tr, `${ico('i_truce')}<span><span class="t-w">Truce </span><b data-end="${S.truceUntil}"></b></span>`);
   for (const b of $$('#speed button')) b.classList.toggle('on', +b.dataset.v === S.speed);
 }
 function renderNav() {
   const unread = S.reports.filter(r => !r.read).length;
   const raid = S.marches.some(m => m.kind === 'raid' && raidVisible(m));
   const items = [['city', 'keep', 'City'], ['world', 'i_map', 'World'], ['army', 'i_weapons', 'Army'], ['alliance', 'i_armor', 'Alliance'], ['reports', 'i_scroll', 'Reports'], ['ranks', 'i_power', 'Ranks']];
-  return items.map(([v, art, label]) =>
-    `<button class="nav-btn ${UI.view === v ? 'on' : ''} ${v === 'world' && raid ? 'alarm' : ''}" data-act="nav" data-view="${v}"><span class="n-ico">${pic(art)}</span><span class="n-lbl">${label}</span>${v === 'reports' && unread ? `<span class="badge">${unread}</span>` : ''}</button>`).join('');
+  const sheet = UI.phone ? UI.sheet : null;
+  let h = items.map(([v, art, label]) =>
+    `<button class="nav-btn ${!sheet && UI.view === v ? 'on' : ''} ${v === 'world' && raid ? 'alarm' : ''}" data-act="nav" data-view="${v}"><span class="n-ico">${pic(art)}</span><span class="n-lbl">${label}</span>${v === 'reports' && unread ? `<span class="badge">${unread}</span>` : ''}</button>`).join('');
+  if (UI.phone) {                                     // the two panels that stand beside the scene on a wide screen
+    const due = S.marches.filter(m => m.kind === 'raid' && raidVisible(m)).length + S.envoys.length + (S.quest.ready ? 1 : 0);
+    h += `<button class="nav-btn ${sheet === 'side' ? 'on' : ''}" data-act="sheet" data-s="side"><span class="n-ico">${pic('i_hammer')}</span><span class="n-lbl">Tasks</span>${due ? `<span class="badge">${due}</span>` : ''}</button>`
+      + `<button class="nav-btn ${sheet === 'chat' ? 'on' : ''}" data-act="sheet" data-s="chat"><span class="n-ico">${pic('i_pop')}</span><span class="n-lbl">Chat</span></button>`;
+  }
+  return h;
+}
+/* Phones: the one thing that most needs the player, in a line under the top bar. Touching it opens the task list. */
+function renderMini() {
+  const raids = S.marches.filter(m => m.kind === 'raid' && raidVisible(m)).sort((a, b) => a.end - b.end);
+  const G = S.league, q = QUESTS[S.quest.idx];
+  let cls = '', act = 'data-act="sheet" data-s="side" data-open="1"', main;
+  if (raids.length) { cls = 'alert'; main = `${ico('army_red')}<span>Incoming attack</span><b data-end="${raids[0].end}"></b>`; }
+  else if (S.envoys.length) {
+    const e = S.envoys[0];
+    cls = 'ready'; act = `data-act="envoy" data-id="${e.id}"`;
+    main = `${ico('i_scroll')}<span>An envoy from ${esc(lordById(e.lord).name)} is waiting</span>`;
+  } else if (q && S.quest.ready) { cls = 'ready'; main = `${ico('i_scroll')}<span>Quest done — claim your reward</span>`; }
+  else if (G.state === 'war') {
+    const road = S.marches.some(m => m.league);
+    cls = 'war'; main = `${ico('i_weapons')}<span>${road ? 'League hosts are on the road to you' : 'The League gathers its next hosts'}</span>${road ? '' : `<b data-end="${G.nextAt}"></b>`}`;
+  } else if (q) main = `${ico('i_scroll')}<span>${q.title}</span>`;
+  else main = `${ico('i_power')}<span>${S.title ? esc(S.title) : 'The marches are yours to shape'}</span>`;
+  const b = S.builds.slice().sort((x, y) => x.end - y.end)[0];
+  return `<button class="mini-b ${cls}" ${act}><span class="mini-m">${main}</span><span class="mini-w ${S.builds.length ? '' : 'free'}">${ico('i_hammer')}${S.builds.length}/${BUILD_SLOTS}${b ? ` <b data-end="${b.end}"></b>` : ''}</span><i class="chev"></i></button>`;
 }
 
 /* ============================================================
@@ -172,7 +217,7 @@ function renderSide() {
   }
   const q = QUESTS[S.quest.idx];
   if (q) {
-    h += `<div class="card quest ${S.quest.ready ? 'ready' : ''}">${cardHead('i_scroll', `Quest ${S.quest.idx + 1} of ${QUESTS.length}`)}<b>${q.title}</b><p>${q.text}</p><div class="reward"><span class="muted">Reward</span> ${rewardChips(q.reward)}</div>${S.quest.ready ? '<button class="btn wide" data-act="claim">Claim reward</button>' : ''}</div>`;
+    h += `<div class="card quest ${S.quest.ready ? 'ready' : ''}">${cardHead('i_scroll', `Quest ${S.quest.idx + 1} of ${QUESTS.length}`)}<b>${q.title}</b><p>${inTouch(q.text)}</p><div class="reward"><span class="muted">Reward</span> ${rewardChips(q.reward)}</div>${S.quest.ready ? '<button class="btn wide" data-act="claim">Claim reward</button>' : ''}</div>`;
   } else {
     h += S.title
       ? `<div class="card quest">${cardHead('i_power', 'Your title')}<b>${esc(S.title)}</b><p>You broke the League of the Marches. The lords who marched in it have sworn peace — for now.</p></div>`
@@ -258,20 +303,20 @@ function renderArmy() {
     <div class="stat-row">
       <div class="stat"><label>Troops</label><b>${fmt(sum('total'))}</b></div>
       <div class="stat"><label>Army power</label><b>${fmt(armyPower(all))}</b></div>
-      <div class="stat"><label>Food eaten</label><b>${resIco('food')}${fmt(upkeep())} a minute</b></div>
+      <div class="stat"><label>Food eaten</label><b>${resIco('food')}${fmt(upkeep())}${UI.phone ? '/min' : ' a minute'}</b></div>
       <div class="stat"><label>Marches out</label><b>${out.length} of ${marchLimit()}</b></div>
       <div class="stat"><label>Largest march</label><b>${fmt(bLevel('muster') ? marchCap(bLevel('muster')) : 0)}</b></div>
     </div></div>
-    <div class="tbl-x"><table class="tbl roster"><thead><tr><th>Unit</th><th class="rs-bar"></th><th class="r"><i class="key home"></i>At home</th><th class="r"><i class="key away"></i>Away</th><th class="r">Total</th><th class="r"><i class="key train"></i>In training</th><th></th></tr></thead><tbody>`;
+    <div class="tbl-x"><table class="tbl roster"><thead><tr><th>Unit</th><th class="rs-bar"></th><th class="r"><i class="key home"></i>${UI.phone ? 'Home' : 'At home'}</th><th class="r"><i class="key away"></i>Away</th><th class="r">Total</th><th class="r"><i class="key train"></i>${UI.phone ? 'Training' : 'In training'}</th><th class="rs-act"></th></tr></thead><tbody>`;
   for (const r of rows) {
-    h += `<tr class="${r.locked ? 'dim' : ''}"><td><div class="rs-unit"><span class="rs-art">${pic('u_' + r.u)}</span><b>${r.d.name}</b></div></td>
+    h += `<tr class="${r.locked ? 'dim' : ''}"><td><div class="rs-unit" ${UI.phone && !r.locked ? `data-act="openB" data-type="${r.d.from}"` : ''}><span class="rs-art">${pic('u_' + r.u)}</span><span><b>${r.d.name}</b>${UI.phone && r.locked ? `<small>${sym('lock')}${BUILDINGS[r.d.from].name} ${r.d.lvl}</small>` : ''}</span></div></td>
       <td class="rs-bar"><div class="rs-track" title="${fmt(r.home)} at home, ${fmt(r.away)} away, ${fmt(r.tr)} in training">${seg(r.home, 'home')}${seg(r.away, 'away')}${seg(r.tr, 'train')}</div></td>
       ${cell(r.home)}${cell(r.away)}<td class="r rs-total ${r.total ? '' : 'zero'}">${fmt(r.total)}</td>${cell(r.tr, 1)}
       <td class="r rs-act">${r.locked ? lockNote(`${BUILDINGS[r.d.from].name} level ${r.d.lvl}`) : `<button class="btn sm ghost" data-act="openB" data-type="${r.d.from}">Train</button>`}</td></tr>`;
   }
   h += `</tbody><tfoot><tr class="rs-sum"><td><div class="rs-unit"><span class="rs-art">${pic('army_gold')}</span><b>Whole army</b></div></td><td class="rs-bar"></td>
-    ${cell(sum('home'))}${cell(sum('away'))}<td class="r rs-total">${fmt(sum('total'))}</td>${cell(sum('tr'), 1)}<td></td></tr></tfoot></table></div>
-    <div class="note">Troops at home defend the city. Every soldier eats, at home or on the march.</div>`;
+    ${cell(sum('home'))}${cell(sum('away'))}<td class="r rs-total">${fmt(sum('total'))}</td>${cell(sum('tr'), 1)}<td class="rs-act"></td></tr></tfoot></table></div>
+    <div class="note">Troops at home defend the city. Every soldier eats, at home or on the march.${UI.phone ? ' Touch a unit to go where it is trained.' : ''}</div>`;
 
   if (out.length) {
     h += '<h3>Out on the march</h3><div class="tbl-x"><table class="tbl"><thead><tr><th>March</th><th>Troops</th><th class="r">Arrives in</th></tr></thead><tbody>';
@@ -287,12 +332,22 @@ function renderArmy() {
     h += '</div>';
   }
 
-  h += `<h3>What each unit is good at</h3><div class="tbl-x"><table class="tbl facts"><thead><tr><th>Unit</th><th class="r">Attack</th><th class="r">Defence</th><th class="r">Health</th><th class="r" title="Leagues per minute">Speed</th><th class="r" title="How much plunder one can carry home">Carries</th><th class="r" title="Food eaten per minute">Food/min</th><th>Strong against</th><th>Weak against</th></tr></thead><tbody>`;
-  for (const r of rows) {
-    const d = r.d;
-    h += `<tr class="${r.locked ? 'dim' : ''}"><td class="rs-march"><span class="rs-i">${ico('u_' + r.u)}</span><b>${d.name}</b>${d.first ? ' <span class="lvl">strikes first</span>' : ''}</td><td class="r">${d.atk}</td><td class="r">${d.def}</td><td class="r">${d.hp}</td><td class="r">${d.speed}</td><td class="r">${d.carry || '–'}</td><td class="r">${d.upkeep}</td><td class="good">${strongVs(d.type)}</td><td class="bad">${weakVs(d.type)}</td></tr>`;
+  if (UI.phone) {
+    h += '<h3>What each unit is good at</h3><div class="rows">';
+    for (const r of rows) {
+      const d = r.d;
+      h += `<div class="row ${r.locked ? 'locked' : ''}"><div class="u-ico fig">${pic('u_' + r.u)}</div><div class="u-main"><b>${d.name}</b>${d.first ? ' <span class="lvl">strikes first</span>' : ''}<div class="u-stats">${statLine(d)}<span title="Food eaten per minute">${resIco('food')}${d.upkeep}</span></div><div class="vs"><span class="good">Beats ${strongVs(d.type).toLowerCase()}</span><span class="bad">Loses to ${weakVs(d.type).toLowerCase()}</span></div></div></div>`;
+    }
+    h += '</div><div class="note">Sword is attack, shield is defence, heart is health, arrows are speed, the sack is what one can carry and the food is what one eats each minute.';
+  } else {
+    h += `<h3>What each unit is good at</h3><div class="tbl-x"><table class="tbl facts"><thead><tr><th>Unit</th><th class="r">Attack</th><th class="r">Defence</th><th class="r">Health</th><th class="r" title="Leagues per minute">Speed</th><th class="r" title="How much plunder one can carry home">Carries</th><th class="r" title="Food eaten per minute">Food/min</th><th>Strong against</th><th>Weak against</th></tr></thead><tbody>`;
+    for (const r of rows) {
+      const d = r.d;
+      h += `<tr class="${r.locked ? 'dim' : ''}"><td class="rs-march"><span class="rs-i">${ico('u_' + r.u)}</span><b>${d.name}</b>${d.first ? ' <span class="lvl">strikes first</span>' : ''}</td><td class="r">${d.atk}</td><td class="r">${d.def}</td><td class="r">${d.hp}</td><td class="r">${d.speed}</td><td class="r">${d.carry || '–'}</td><td class="r">${d.upkeep}</td><td class="good">${strongVs(d.type)}</td><td class="bad">${weakVs(d.type)}</td></tr>`;
+    }
+    h += '</tbody></table></div><div class="note">';
   }
-  h += `</tbody></table></div><div class="note">Bowmen and Trebuchets strike before the lines meet. Each Ram strips away part of the protection a wall gives its defenders. Siege engines fight poorly against troops in the open.</div>`;
+  h += `${UI.phone ? ' ' : ''}Bowmen and Trebuchets strike before the lines meet. Each Ram strips away part of the protection a wall gives its defenders. Siege engines fight poorly against troops in the open.</div>`;
   return h + '</div>';
 }
 
@@ -313,9 +368,9 @@ function renderRanks() {
   const als = S.alliances.map(a => ({ a, p: alPower(a.id), n: alCount(a.id) })).sort((x, y) => y.p - x.p);
   const tag = id => { const a = id && alById(id); return a ? `<span style="color:${a.color}">[${esc(a.tag)}]</span>` : '<span class="muted">—</span>'; };
   const place = i => `<span class="rk ${i < 3 ? 'rk' + (i + 1) : ''}">${i + 1}</span>`;
-  let h = `<div class="page"><div class="page-h"><h2>Rankings</h2><p class="muted">Power counts your buildings, studies, walls and every soldier under your banner. Click a lord to speak with them.</p></div><div class="two">
-    <div><h3>Lords</h3><table class="tbl"><thead><tr><th>#</th><th>Lord</th><th>City</th><th>Banner</th><th class="r">Power</th></tr></thead><tbody>`;
-  rows.forEach((r, i) => { h += `<tr class="${r.me ? 'me' : ''}"><td>${place(i)}</td><td>${r.l ? lordLink(r.l) : `<b>${esc(r.name)}</b>`}</td><td>${esc(r.city)}</td><td>${tag(r.al)}</td><td class="r">${fmt(r.p)}</td></tr>`; });
+  let h = `<div class="page"><div class="page-h"><h2>Rankings</h2><p class="muted">Power counts your buildings, studies, walls and every soldier under your banner. ${inTouch('Click')} a lord to speak with them.</p></div><div class="two">
+    <div><h3>Lords</h3><table class="tbl"><thead><tr><th>#</th><th>Lord</th>${UI.phone ? '' : '<th>City</th>'}<th>Banner</th><th class="r">Power</th></tr></thead><tbody>`;
+  rows.forEach((r, i) => { h += `<tr class="${r.me ? 'me' : ''}"><td>${place(i)}</td><td>${r.l ? lordLink(r.l) : `<b>${esc(r.name)}</b>`}${UI.phone ? `<small class="sub">${esc(r.city)}</small>` : ''}</td>${UI.phone ? '' : `<td>${esc(r.city)}</td>`}<td>${tag(r.al)}</td><td class="r">${fmt(r.p)}</td></tr>`; });
   h += `</tbody></table></div><div><h3>Alliances</h3><table class="tbl"><thead><tr><th>#</th><th>Alliance</th><th>Lords</th><th class="r">Power</th></tr></thead><tbody>`;
   als.forEach((x, i) => { h += `<tr class="${S.player.al === x.a.id ? 'me' : ''}"><td>${place(i)}</td><td><b style="color:${x.a.color}">[${esc(x.a.tag)}]</b> ${esc(x.a.name)}</td><td>${x.n}</td><td class="r">${fmt(x.p)}</td></tr>`; });
   return h + '</tbody></table></div></div></div>';
@@ -365,10 +420,10 @@ function renderAlliance() {
 
   if (UI.alTab === 'members') {
     const mem = alMembers(mine.id).sort((a, b) => lordPower(b) - lordPower(a)), crown = `<span title="Leader">${ico('i_power')}</span>`;
-    h += `<table class="tbl"><thead><tr><th>Lord</th><th>City</th><th class="r">Power</th><th class="r">Distance</th><th>Regard for you</th></tr></thead><tbody>
-      <tr class="me"><td><b>${esc(S.player.name)}</b> ${isLeader() ? crown : ''}</td><td>${esc(S.city.name)}</td><td class="r">${fmt(power())}</td><td class="r">—</td><td>—</td></tr>`;
+    h += `<table class="tbl"><thead><tr><th>Lord</th>${UI.phone ? '' : '<th>City</th>'}<th class="r">Power</th><th class="r">${UI.phone ? 'Leagues' : 'Distance'}</th><th>${UI.phone ? 'Regard' : 'Regard for you'}</th></tr></thead><tbody>
+      <tr class="me"><td><b>${esc(S.player.name)}</b> ${isLeader() ? crown : ''}${UI.phone ? `<small class="sub">${esc(S.city.name)}</small>` : ''}</td>${UI.phone ? '' : `<td>${esc(S.city.name)}</td>`}<td class="r">${fmt(power())}</td><td class="r">—</td><td>—</td></tr>`;
     const lead = alLeader(mine);
-    for (const l of mem) h += `<tr><td>${lordLink(l)} ${l === lead ? crown : ''}</td><td>${esc(l.city)} <span class="muted">(${l.x}, ${l.y})</span></td><td class="r">${fmt(lordPower(l))}</td><td class="r">${distHome(l.x, l.y).toFixed(1)}</td><td>${mood(l.att)}</td></tr>`;
+    for (const l of mem) h += `<tr><td>${lordLink(l)} ${l === lead ? crown : ''}${UI.phone ? `<small class="sub">${esc(l.city)} (${l.x}, ${l.y})</small>` : ''}</td>${UI.phone ? '' : `<td>${esc(l.city)} <span class="muted">(${l.x}, ${l.y})</span></td>`}<td class="r">${fmt(lordPower(l))}</td><td class="r">${distHome(l.x, l.y).toFixed(1)}</td><td>${mood(l.att)}</td></tr>`;
     h += '</tbody></table>';
     if (!mem.length) h += '<div class="notice">Your banner flies alone. Open the Recruit tab and invite other lords.</div>';
   } else if (UI.alTab === 'diplomacy') {
@@ -410,9 +465,10 @@ function intelBlock(t, rumour) {
 }
 function renderTileInfo() {
   const s = MapView.sel;
-  if (!s) return '<div class="ti"><b class="ti-t">World map</b><p class="muted">Drag to pan, scroll to zoom. Click any tile to see what is there.</p></div>';
+  if (!s) return UI.phone ? '<div class="ti hint"><p class="muted">Drag to move, pinch to zoom. Touch any tile to see what is there.</p></div>'
+    : '<div class="ti"><b class="ti-t">World map</b><p class="muted">Drag to pan, scroll to zoom. Click any tile to see what is there.</p></div>';
   const t = tileAt(s.x, s.y), d = distHome(s.x, s.y);
-  const head = (art, title, sub) => `<div class="ti-h">${stand(art, 96, 76)}<div><b>${title}</b><small>${sub}</small><small>(${s.x}, ${s.y})${d ? ` · ${d.toFixed(1)} leagues away` : ''}</small></div></div>`;
+  const head = (art, title, sub) => `<button class="ti-x" data-act="tileClose" title="Close">✕</button><div class="ti-h">${UI.phone ? stand(art, 76, 60) : stand(art, 96, 76)}<div><b>${title}</b><small>${sub}</small><small>(${s.x}, ${s.y})${d ? ` · ${d.toFixed(1)} leagues away` : ''}</small></div></div>`;
   const acts = label => `<div class="ti-acts"><button class="btn sm ghost" data-act="dispatch" data-kind="scout" data-x="${s.x}" data-y="${s.y}">${ico('u_scout')}Scout</button><button class="btn sm" data-act="dispatch" data-kind="attack" data-x="${s.x}" data-y="${s.y}">${ico('i_weapons')}${label}</button></div>`;
   let h;
   if (t.t === 'home') {
@@ -677,7 +733,7 @@ function marketPanel() {
 }
 function keepPanel() {
   const r = rates(), tier = cityTier(bLevel('keep'));
-  let h = `<h3>Stages of the Keep</h3><div class="stages">${KEEP_STAGES.map(([art, name, lvl], i) => `<div class="stage ${i + 1 === tier ? 'on' : i + 1 < tier ? 'done' : ''}">${stand(art, 132, 104)}<b>${name}</b><span class="muted">${i + 1 === tier ? 'Your Keep now' : i + 1 < tier ? 'Outgrown' : 'At level ' + lvl}</span></div>`).join('')}</div>`;
+  let h = `<h3>Stages of the Keep</h3><div class="stages">${KEEP_STAGES.map(([art, name, lvl], i) => `<div class="stage ${i + 1 === tier ? 'on' : i + 1 < tier ? 'done' : ''}">${UI.phone ? stand(art, 96, 76) : stand(art, 132, 104)}<b>${name}</b><span class="muted">${i + 1 === tier ? 'Your Keep now' : i + 1 < tier ? 'Outgrown' : 'At level ' + lvl}</span></div>`).join('')}</div>`;
   h += `<h3>Your realm</h3><div class="stat-row">
     <div class="stat"><label>Power</label><b>${fmt(power())}</b></div>
     <div class="stat"><label>Storage</label><b>${fmt(storageCap())}</b></div>
@@ -707,7 +763,7 @@ function buildingPanel(b) {
     case 'embassy': return `<div class="stat-row"><div class="stat"><label>Alliance</label><b>${playerAl() ? esc(playerAl().name) : 'None'}</b></div><div class="stat"><label>Allied garrisons</label><b>${S.garrison.length}/${Math.min(5, b.level)}</b></div></div><button class="btn wide" data-act="nav" data-view="alliance">Open the Alliance screen</button>`;
     case 'watchtower': {
       const raids = S.marches.filter(m => m.kind === 'raid');
-      return raids.length ? `<div class="notice bad">${raids.length} hostile arm${raids.length > 1 ? 'ies are' : 'y is'} on the road to you. Details are in the panel on the right.</div>` : '<div class="notice">The roads are quiet. No armies are marching on you.</div>';
+      return raids.length ? `<div class="notice bad">${raids.length} hostile arm${raids.length > 1 ? 'ies are' : 'y is'} on the road to you. ${UI.phone ? 'Details are under Tasks.' : 'Details are in the panel on the right.'}</div>` : '<div class="notice">The roads are quiet. No armies are marching on you.</div>';
     }
     case 'dwelling': return `<div class="stat-row"><div class="stat"><label>Idle people</label><b>${fmt(S.pop)} / ${fmt(popCap())}</b></div><div class="stat"><label>Taxes</label><b>+${fmt(rates().gold)}/min</b></div></div>`;
     case 'storehouse': return `<div class="stat-row"><div class="stat"><label>City storage</label><b>${fmt(storageCap())} each</b></div></div><div class="note">Production stops for any resource that reaches the cap. Plunder and gifts can still push you over it.</div>`;
@@ -718,7 +774,7 @@ function modalBuilding(m) {
   const b = plotOf(m.zone, m.idx);
   if (!b) { UI.modal = null; return ''; }
   const d = BUILDINGS[b.type];
-  let h = `<div class="m-hero"><div class="m-art">${stand(artOf(b.type), 210, 150)}</div><div class="m-ht"><h2>${d.name} <span class="lvl">${b.level ? 'Level ' + b.level : 'New'}</span></h2><p>${d.desc}</p></div></div>
+  let h = `<div class="m-hero"><div class="m-art">${UI.phone ? stand(artOf(b.type), 118, 86) : stand(artOf(b.type), 210, 150)}</div><div class="m-ht"><h2>${d.name} <span class="lvl">${b.level ? 'Level ' + b.level : 'New'}</span></h2><p>${d.desc}</p></div></div>
     <div class="m-effect">${b.level ? `<div><label>Now</label>${d.effect(b.level)}</div>` : ''}${b.level < MAX_LEVEL ? `<div><label>Level ${b.level + 1}</label>${d.effect(b.level + 1)}</div>` : ''}</div>`;
   h += upgradeBox(m.zone, m.idx, b);
   return h + buildingPanel(b);
@@ -759,7 +815,7 @@ function modalDispatch(m) {
     ${scout ? '' : `<div class="stat"><label>Can carry</label><b>${fmt(carryOf(sel))}</b></div>`}
     <div class="stat"><label>March time</label><b>${n ? fmtDur(travelTime(m.x, m.y, sel)) : '—'}</b></div>
     <div class="stat"><label>Marches</label><b>${playerMarches().length}/${marchLimit()}</b></div></div>
-    <div class="m-foot"><button class="btn ghost" data-act="dAll">Select all</button><button class="btn ghost" data-act="dClear">Clear</button><span class="grow"></span><button class="btn ${n && n <= cap ? '' : 'disabled'}" data-act="march">${scout ? 'Send scouts' : 'March'}</button></div>`;
+    <div class="m-foot stick"><button class="btn ghost" data-act="dAll">${UI.phone ? 'All' : 'Select all'}</button><button class="btn ghost" data-act="dClear">Clear</button><span class="grow df-n ${n > cap ? 'bad' : ''}">${UI.phone ? `${fmt(n)} / ${fmt(cap)}` : ''}</span><button class="btn ${n && n <= cap ? '' : 'disabled'}" data-act="march">${scout ? 'Send scouts' : 'March'}</button></div>`;
   return h;
 }
 function sideTable(title, name, troops0, lost, forts0, fortsLost) {
@@ -802,11 +858,11 @@ function modalWelcome() {
     <p class="lead">You have been granted a small holding on the marches: a keep, a patch of farmland and a handful of nervous peasants. Build it into a walled city, raise an army, and choose which banners to stand beside.</p>
     <div class="form"><label>Your name<input id="w-lord" data-sel="w-lord" maxlength="20" autocomplete="off" value="${esc(UI.sel['w-lord'] || '')}"></label>
     <label>Your city<input id="w-city" data-sel="w-city" maxlength="20" autocomplete="off" value="${esc(UI.sel['w-city'] || '')}"></label></div>
-    <ul class="tips"><li>Follow the <b>quest</b> on the right — it walks you through everything.</li><li>A <b>truce</b> shields you for the first eight minutes. After that, rival lords will test your walls.</li><li>The other lords will send <b>envoys</b>. How you answer them decides who stands with you later.</li>${TESTING ? '<li>Testing copy: use <b>3×</b> and <b>10×</b> at the top to speed time up.</li>' : '<li>The game saves itself in this browser. Come back to the same link on the same device to carry on.</li>'}</ul>
+    <ul class="tips"><li>Follow the <b>quest</b> ${UI.phone ? 'at the top' : 'on the right'} — it walks you through everything.</li>${UI.phone ? '<li><b>Drag</b> to look around your city and <b>pinch</b> to zoom. The field plots lie outside the walls, to either side.</li>' : ''}<li>A <b>truce</b> shields you for the first eight minutes. After that, rival lords will test your walls.</li><li>The other lords will send <b>envoys</b>. How you answer them decides who stands with you later.</li>${TESTING ? '<li>Testing copy: use <b>3×</b> and <b>10×</b> at the top to speed time up.</li>' : '<li>The game saves itself in this browser. Come back to the same link on the same device to carry on.</li>'}</ul>
     <button class="btn wide big" data-act="begin">Raise the banner</button></div>`;
 }
 function modalHelp() {
-  return `<div class="m-head"><div class="m-icon">${pic('i_scroll')}</div><div><h2>How to play</h2><p class="muted">A short guide to ruling a march-land holding.</p></div></div><div class="help">
+  return inTouch(`<div class="m-head"><div class="m-icon">${pic('i_scroll')}</div><div><h2>How to play</h2><p class="muted">A short guide to ruling a march-land holding.</p></div></div><div class="help">
     <h3>${ico('keep')} City</h3><p>Click an empty plot to build, or a building to upgrade it. Two builders work at once. Nothing can be higher level than your <b>Keep</b>. Farms, lumber camps, quarries and mines in the fields outside the walls feed everything else; <b>Dwellings</b> give you people, who pay gold and become soldiers. Scroll to look closer, and drag to move around.</p>
     <h3>${ico('i_weapons')} Army</h3><p>Train troops in the <b>Barracks</b>, <b>Stable</b> and <b>Siege Yard</b>. Pikes beat cavalry, cavalry beats bowmen, bowmen punish foot troops. Troops at home defend the city; all of them eat food every minute.</p>
     <h3>${ico('i_map')} World</h3><p>With a <b>Muster Field</b> you can march. Click a tile on the World map to <b>scout</b> it with Outriders or <b>attack</b> it. Raider camps ${ico('t_camp')} give plunder, wild lands give a lasting production bonus, and other lords' cities ${ico('t_city1')} hold the richest stores — behind walls.</p>
@@ -814,7 +870,7 @@ function modalHelp() {
     <h3>${ico('i_armor')} Alliances</h3><p>Build an <b>Envoy Hall</b>, then join an alliance or found your own. Allies will not attack you, can send <b>reinforcements</b> and <b>supplies</b>, and their leader decides wars and pacts. Lead your own and you make those calls yourself.</p>
     <h3>${ico('i_scroll')} Lords and envoys</h3><p>Every lord has a temperament and a memory. They send <b>envoys</b> to ask for supplies, call for help, offer trades and wars, demand tribute or invite you to their banner — and they remember what you answer. An unanswered envoy rides home insulted. Click any lord's name, or <b>Speak with</b> on their city, to see what they think of you and to send gifts, ask for supplies or demand tribute. Talk in the World chat too: ask for iron, or for an alliance, and somebody may answer.</p>
     <h3>${ico('army_red')} The League</h3><p>Grow strong enough and the lords you have not befriended band together as the <b>League of the Marches</b>. Its hosts come several at a time and each wave is stronger than the last. Wear down its <b>resolve</b>: break hosts at your walls, sack League cities, win its lords over with gifts or gold. Friends made early are lords who will not march.</p>
-    <h3>${sym('clock')} Time</h3><p>${TESTING ? 'Use the pause, 1×, 3× and 10× buttons at the top.' : 'Use the pause button at the top if you need a moment.'} The game saves itself in this browser, and the world stands still while the page is closed. Leave the page open in a tab and your builders keep working.</p></div>`;
+    <h3>${sym('clock')} Time</h3><p>${TESTING ? 'Use the pause, 1×, 3× and 10× buttons at the top.' : 'Use the pause button at the top if you need a moment.'} The game saves itself in this browser, and the world stands still while the page is closed. Leave the page open in a tab and your builders keep working.</p></div>`);
 }
 function modalMenu() {
   return `<div class="m-head"><div class="m-icon">${stand('keep', 84, 70)}</div><div><h2>Game menu</h2><p class="muted">${TITLE}${TESTING ? ' · testing copy' : ''}</p></div></div><div class="menu">
@@ -896,7 +952,12 @@ function updateDynamic() {
 }
 function frame() {
   if (!S) return;
+  if (UI.view !== UI.shown) { UI.shown = UI.view; UI.sheet = null; }   // going to another screen puts the slide-over panels away
+  const sheet = UI.phone ? UI.sheet : null;
+  document.body.classList.toggle('sheet-side', sheet === 'side');
+  document.body.classList.toggle('sheet-chat', sheet === 'chat');
   updateTop();
+  setHTML($('#mini'), UI.phone ? renderMini() : '');
   setHTML($('#nav'), renderNav());
   for (const v of $$('.view')) v.classList.toggle('on', v.id === 'view-' + UI.view);
   if (UI.view === 'city') CityView.render();
@@ -918,7 +979,10 @@ function openBuilding(type) {
   UI.modal = { type: 'building', zone: 'town', idx };
 }
 const ACT = {
-  nav(d) { UI.view = d.view; UI.modal = null; },
+  nav(d) { UI.view = d.view; UI.modal = null; UI.sheet = null; },
+  sheet(d) { UI.sheet = UI.sheet === d.s && !d.open ? null : d.s; UI.modal = null; if (UI.sheet === 'chat') UI.chatJump = true; },
+  chatSend() { const inp = $('#chatInput'); sendChat(UI.chatTab, inp.value); inp.value = ''; UI.chatJump = true; },
+  tileClose() { MapView.sel = null; },
   speed(d) { S.speed = TESTING ? +d.v : Math.min(1, +d.v); },
   help() { UI.modal = { type: 'help' }; },
   menu() { UI.modal = { type: 'menu' }; },
@@ -936,7 +1000,7 @@ const ACT = {
   research(d) { startResearch(d.tech); },
   mAmt(d) { UI.marketAmt = +d.amt; },
   trade(d) { marketTrade(d.mode, d.res, UI.marketAmt); },
-  mapHome() { MapView.center(HOME_X, HOME_Y); MapView.sel = { x: HOME_X, y: HOME_Y }; },
+  mapHome() { MapView.center(HOME_X, HOME_Y); MapView.sel = { x: HOME_X, y: HOME_Y }; MapView.reveal(); },
   zoomIn() { MapView.zoom(1.2); },
   zoomOut() { MapView.zoom(1 / 1.2); },
   dispatch(d) {
@@ -980,7 +1044,7 @@ const ACT = {
   buyOut(d) { buyOut(d.id); },
   yieldAsk() { UI.modal = { type: 'confirm', art: 'i_truce', title: 'Pay tribute to the League?', text: 'Their hosts go home and the war ends for now. The League will be back before long, and it will ask for more.', yes: 'Pay tribute', act: 'yieldDo' }; },
   yieldDo() { leagueYield(); UI.modal = null; },
-  showLord(d) { const l = lordById(d.id); if (!l) return; UI.view = 'world'; UI.modal = null; MapView.center(l.x, l.y); MapView.sel = { x: l.x, y: l.y }; },
+  showLord(d) { const l = lordById(d.id); if (!l) return; UI.view = 'world'; UI.modal = null; UI.sheet = null; MapView.center(l.x, l.y); MapView.sel = { x: l.x, y: l.y }; MapView.reveal(); },
   rel(d) { setRelation(d.id, d.rel); },
   reinforce() { requestReinforcements(); },
   aid() { requestAid(); },
@@ -1021,6 +1085,11 @@ function startFresh() {
 function boot() {
   const had = load();
   if (!had) newGame();
+  setMode();
+  for (const mq of [PHONE_MQ, LAND_MQ]) {              // a turned phone, or a window dragged narrow
+    const turn = () => { setMode(); frame(); };
+    if (mq.addEventListener) mq.addEventListener('change', turn); else mq.addListener(turn);
+  }
   initChrome();
   MapView.init();
   CityView.init();
@@ -1028,18 +1097,50 @@ function boot() {
   Bus.on('ui', frame);
   if (!had) { UI.sel = { 'w-lord': S.player.name, 'w-city': S.city.name }; UI.modal = { type: 'welcome' }; }
 
-  // Mouse presses act immediately so a panel refresh can never swallow a click;
-  // keyboard and touch fall through to the ordinary click event.
+  // Mouse presses act immediately so a panel refresh can never swallow a click; the keyboard falls through to the ordinary click event.
+  // A finger cannot act on the way down (it may be the start of a scroll), so a touch is remembered and acted on as it lifts —
+  // if it has not slid, and the button under it is still the one it came down on.
   // The city scene is the exception: it has to tell a click from a drag, so it handles its own presses.
+  let tap = null, calm = 0;
+  const sig = el => JSON.stringify(el.dataset);
+  const noClick = node => {                           // the touch just acted on must not arrive again as a click, even if its button has been redrawn away
+    const stop = ev => { if (ev.cancelable) ev.preventDefault(); };
+    node.addEventListener('touchend', stop, { passive: false });
+    setTimeout(() => node.removeEventListener('touchend', stop), 500);
+  };
   document.addEventListener('pointerdown', e => {
-    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    if (e.pointerType !== 'mouse') {
+      tap = null;
+      if (!e.isPrimary || !e.target.closest) return;
+      UI.handled = false; UI.tapDone = false;         // a new touch starts clean
+      const el = e.target.closest('[data-act]');
+      if (e.target.id === 'modal') tap = { id: e.pointerId, x: e.clientX, y: e.clientY, node: e.target, back: true };
+      else if (el && !el.closest('#cityStage')) tap = { id: e.pointerId, x: e.clientX, y: e.clientY, node: e.target, sig: sig(el) };
+      return;
+    }
+    if (e.button !== 0) return;
     if (e.target.id === 'modal') { ACT.closeModal(); frame(); return; }
     const el = e.target.closest('[data-act]');
     if (!el || el.closest('#cityStage')) return;
     UI.handled = true;
     runAct(el);
   });
-  document.addEventListener('pointerup', () => { setTimeout(() => { UI.handled = false; }, 60); });
+  document.addEventListener('pointermove', e => { if (tap && e.pointerId === tap.id && Math.abs(e.clientX - tap.x) + Math.abs(e.clientY - tap.y) > 12) tap = null; });
+  document.addEventListener('pointercancel', () => { tap = null; });
+  document.addEventListener('pointerup', e => {
+    const t = tap, touch = e.pointerType !== 'mouse';
+    tap = null;
+    if (touch && t && e.pointerId === t.id) {
+      const at = document.elementFromPoint(e.clientX, e.clientY), el = at && at.closest('[data-act]');
+      if (t.back) { if (at && at.id === 'modal') { UI.handled = true; noClick(t.node); ACT.closeModal(); frame(); } }
+      else if (el && !el.closest('#cityStage') && sig(el) === t.sig) { UI.handled = true; noClick(t.node); runAct(el); }
+    }
+    if (touch && UI.handled) UI.tapDone = true;     // dealt with here, or by the city or the map: the click that would follow is not wanted
+    clearTimeout(calm);
+    calm = setTimeout(() => { UI.handled = false; UI.tapDone = false; }, touch ? 450 : 60);
+  });
+  // ...and it must not land on whatever that tap has just opened under the finger.
+  document.addEventListener('touchend', e => { if (UI.tapDone) { UI.tapDone = false; if (e.cancelable) e.preventDefault(); } }, { passive: false });
   document.addEventListener('click', e => {
     if (UI.handled) { UI.handled = false; return; }
     if (e.target.id === 'modal') { ACT.closeModal(); frame(); return; }

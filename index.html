@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#171c28">
 <title>Highkeep</title>
 <link rel="icon" href="assets/highkeep.ico">
 <link rel="stylesheet" href="css/style.css">
@@ -38,6 +39,9 @@
       <button class="icon-btn" data-act="menu" title="Game menu">☰</button>
     </div>
   </header>
+
+  <!-- phones only: one line saying what most needs you, which opens the task list -->
+  <div id="mini"></div>
 
   <nav id="nav"></nav>
 
@@ -79,7 +83,8 @@
   <footer id="chat">
     <div id="chatTabs"></div>
     <div id="chatLog"></div>
-    <input id="chatInput" maxlength="160" autocomplete="off" placeholder="Say something to the world…">
+    <input id="chatInput" maxlength="160" autocomplete="off" enterkeyhint="send" placeholder="Say something to the world…">
+    <button id="chatSend" class="btn sm" data-act="chatSend">Send</button>
   </footer>
 </div>
 
